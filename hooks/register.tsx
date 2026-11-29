@@ -144,6 +144,10 @@ async function branchOf($: $): Promise<string | undefined> {
 const endedTasks = new Map<string, BgTask['status']>()
 /** A background task we never hear back about is dropped after this long. */
 const TASK_MAX_MS = 6 * 3600_000
+/** When a running task was first missing from the engine's own list of background work (at a turn's end). */
+const missingSince = new Map<string, number>()
+/** How long a task may be missing before we call it ended: its own end notice gets this long to arrive first. */
+const MISSING_GRACE_MS = 60_000
 
 async function settleTasks($: $) {
   const at = await $.clock.now()
@@ -153,6 +157,8 @@ async function settleTasks($: $) {
     if (t.status !== 'running') return t
     const ended = endedTasks.get(t.id)
     if (ended) return { ...t, status: ended, endedAt: at }
+    const gone = missingSince.get(t.id)
+    if (gone !== undefined && at - gone > MISSING_GRACE_MS) return { ...t, status: 'ended' as const, endedAt: at }
     if ((t.deadline && at > t.deadline + 60_000) || at - t.startedAt > TASK_MAX_MS) return { ...t, status: 'done' as const, endedAt: at }
     return t
   })
@@ -183,35 +189,86 @@ const lastLineOf = (text: string): string | undefined => {
 /** Reads the tail of each running command's output, so the cockpit can say what it is doing. */
 async function tailTasks($: $) {
   const list = await read($, tasksA)
-  const live = list.filter(t => t.status === 'running' && t.outPath)
+  const live = list.filter(t => t.status === 'running' && (t.outPath || t.outTries?.length))
   if (!live.length) return
   const lines = new Map<string, string>()
+  const found = new Map<string, string>()
   for (const t of live) {
+    let path = t.outPath
+    if (!path) {
+      // Not found yet: try each place it may be, and keep the first that exists.
+      for (const p of t.outTries ?? []) {
+        if (await $.fs.stat(p).then(() => true, () => false)) {
+          path = p
+          found.set(t.id, p)
+          break
+        }
+      }
+      if (!path) continue
+    }
     try {
-      const { size } = await $.fs.stat(t.outPath!)
+      const { size } = await $.fs.stat(path)
       if (!size) continue
       const offset = Math.max(0, size - 4096)
-      const text = (await $.fs.read(t.outPath!, { offset, length: size - offset })) as string
+      const text = (await $.fs.read(path, { offset, length: size - offset })) as string
       const line = lastLineOf(text)
       if (line && line !== t.lastLine) lines.set(t.id, line)
     } catch {
       // Not written yet, or gone: try again on the next beat.
     }
   }
-  if (lines.size) await update($, tasksA, l => l.map(t => (lines.has(t.id) ? { ...t, lastLine: lines.get(t.id) } : t)))
+  if (lines.size || found.size)
+    await update($, tasksA, l =>
+      l.map(t => {
+        const p = found.get(t.id)
+        const line = lines.get(t.id)
+        return p || line ? { ...t, ...(p ? { outPath: p, outTries: undefined } : {}), ...(line ? { lastLine: line } : {}) } : t
+      }),
+    )
 }
 
-/** Where a background command's output lands: what the result says, else beside the scratchpad. */
-async function outPathOf($: $, id: string, out: Record<string, unknown>): Promise<string | undefined> {
+/** The engine's own list of background work, at a turn's end: a task of ours it no longer lists has ended. */
+async function reconcileTasks($: $, inFlight: readonly { id: string }[]) {
+  const at = await $.clock.now()
+  const live = new Set(inFlight.map(b => b.id))
+  for (const t of await read($, tasksA)) {
+    if (t.status !== 'running') continue
+    if (live.has(t.id)) missingSince.delete(t.id)
+    else if (!missingSince.has(t.id)) missingSince.set(t.id, at)
+  }
+}
+
+/**
+ * Where a background command's output may land, most likely first: what the result says, beside
+ * the scratchpad, then `<temp>/claude*\/<folder slug>/<session>/tasks/<id>.output` under each temp folder.
+ */
+async function outPathsOf($: $, id: string, out: Record<string, unknown>): Promise<string[]> {
   const said = str(out.backgroundOutputPath) ?? str(out.outputFile)
-  if (said) return said
+  if (said) return [said]
   const named = JSON.stringify(out).match(/([^"\s]*[\\/]tasks[\\/][^"\s\\/]+\.output)/)
-  if (named?.[1]) return named[1].replace(/\\\\/g, '\\')
+  if (named?.[1]) return [named[1].replace(/\\\\/g, '\\')]
+  const tries: string[] = []
   const pad = (await $.session.info().catch(() => undefined))?.scratchpadDir
-  if (!pad) return undefined
-  const sep = pad.includes('\\') ? '\\' : '/'
-  const parent = pad.replace(/[\\/]+$/, '').split(/[\\/]/).slice(0, -1).join(sep)
-  return `${parent}${sep}tasks${sep}${id}.output`
+  if (pad) tries.push(`${pad.replace(/\\/g, '/').replace(/\/+$/, '').split('/').slice(0, -1).join('/')}/tasks/${id}.output`)
+  const sid = await $.session.id().catch(() => undefined)
+  const cwd = await $.session.cwd().catch(() => undefined)
+  if (sid && cwd) {
+    const slug = cwd.replace(/[^a-zA-Z0-9]/g, '-')
+    const temps = new Set<string>()
+    const named = [
+      await $.env.get('CLAUDE_CODE_TMPDIR').catch(() => undefined),
+      await $.env.get('TMPDIR').catch(() => undefined),
+      await $.env.get('TEMP').catch(() => undefined),
+      await $.env.get('TMP').catch(() => undefined),
+    ]
+    for (const v of named) if (v) temps.add(v.replace(/\\/g, '/').replace(/\/+$/, ''))
+    temps.add('/tmp')
+    for (const tmp of temps) {
+      const dirs = await $.fs.list(tmp).catch(() => [])
+      for (const d of dirs) if (d.kind === 'dir' && d.name.startsWith('claude')) tries.push(`${tmp}/${d.name}/${slug}/${sid}/tasks/${id}.output`)
+    }
+  }
+  return [...new Set(tries)]
 }
 
 async function stopTask($: $, id: string) {
@@ -233,14 +290,14 @@ async function recordBackground($: $, tool: string, input: Record<string, unknow
   if (!id) return
   const at = await $.clock.now()
   const timeout = typeof out.timeoutMs === 'number' && out.timeoutMs > 0 ? out.timeoutMs : undefined
-  const outPath = isMonitor ? undefined : await outPathOf($, id, out).catch(() => undefined)
+  const outTries = isMonitor ? [] : await outPathsOf($, id, out).catch(() => [])
   const task: BgTask = {
     id,
     kind: isMonitor ? 'monitor' : 'shell',
     label: clip(str(input.description) ?? str(input.command) ?? tool, 80),
     startedAt: at,
     ...(timeout ? { deadline: at + timeout } : {}),
-    ...(outPath ? { outPath } : {}),
+    ...(outTries.length ? { outTries } : {}),
     status: 'running',
   }
   await update($, tasksA, list => [...list.filter(t => t.id !== id), task].slice(-30))
@@ -430,6 +487,14 @@ export const register: Register = on => {
     const ran = await next(e)
     if (!e.agentId) await recordBackground($, 'Monitor', e as unknown as Record<string, unknown>, ran.result).catch(() => undefined)
     return ran
+  })
+
+  // At each turn's end the engine lists the background work still in flight: what it no longer lists has ended,
+  // including what a restart killed.
+  on('classic.Stop', async ($, e, next) => {
+    const inFlight = (e as unknown as { background_tasks?: { id: string }[] }).background_tasks
+    if (Array.isArray(inFlight)) await reconcileTasks($, inFlight).catch(() => undefined)
+    return next(e)
   })
 
   on('tool.call', { tool: 'TaskStop' }, async ($, e, next) => {
@@ -825,12 +890,12 @@ export const register: Register = on => {
           paddingX={1}
         >
           <Box flexShrink={0}>
-            <Text color={markColor} dimColor={!isLive && t.status === 'stopped'}>{mark}</Text>
+            <Text color={markColor} dimColor={!isLive && (t.status === 'stopped' || t.status === 'ended')}>{mark}</Text>
           </Box>
           <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">
             <Text bold={isLive} dimColor={!isLive} wrap="truncate-end">{clip(t.label, room)}</Text>
             {isLive && t.lastLine ? <Text color={accent} wrap="truncate-end">{clip(t.lastLine, room)}</Text> : null}
-            {isLive && !t.lastLine && t.kind === 'shell' ? <Text dimColor wrap="truncate-end">No output yet</Text> : null}
+            {isLive && !t.lastLine && t.outPath ? <Text dimColor wrap="truncate-end">No output yet</Text> : null}
             <Text size="footnote" dimColor>{`${t.kind === 'monitor' ? 'watcher' : 'command'} · ${isLive ? 'running' : t.status} · ${took}`}</Text>
           </Box>
           {isLive ? (
