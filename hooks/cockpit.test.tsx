@@ -134,26 +134,6 @@ test('a worktree is told apart from the main checkout', async ($, on) => {
   await ui.unmount()
 })
 
-test('the plan follows update_plan calls', async ($, on) => {
-  engine(on)
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await $.tool.call({
-    tool: 'mcp__ccd_turn__update_plan',
-    items: [
-      { content: 'Read the code', status: 'in_progress' },
-      { content: 'Fix the bug', status: 'pending' },
-    ],
-  } as never)
-  await $.tool.call({ tool: 'mcp__ccd_turn__update_plan', advance: true } as never)
-
-  for (const surface of ['desktop', 'mobile'] as const) {
-    const ui = await $.ui.mount({ ...PANE, surface })
-    expect(await ui.find({ type: 'Text', text: /1\/2/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'Fix the bug' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: '▸' })).toBeDefined()
-    await ui.unmount()
-  }
-})
 
 test("a subagent's current action shows on its card", async ($, on) => {
   engine(on)
@@ -194,36 +174,7 @@ test('pace forecast warns when the window fills before reset', () => {
 })
 
 const ROOT = 'C:/Users/me/.claude/cavalier0-theme'
-const beat = (over: Record<string, unknown>) =>
-  JSON.stringify({ id: 'other', kind: 'worktree', detail: 't-0003', label: 'Wire the save system', status: 'waiting', since: NOW - 12 * 60_000, startedAt: NOW - 3600_000, stepsDone: 2, stepsTotal: 5, agents: 0, at: NOW - 5_000, ...over })
 
-test('mission control lists another session that is waiting on you, first', async ($, on) => {
-  const { files } = engine(on, { files: { [`${ROOT}/beats/slot-0.json`]: beat({}) } })
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-
-  // This session claimed a free slot of its own, not the other session's.
-  expect(JSON.parse(files.get(`${ROOT}/beats/slot-0.json`) ?? '{}').id).toBe('other')
-  expect(JSON.parse(files.get(`${ROOT}/beats/slot-1.json`) ?? '{}').id).toBe('me-session')
-
-  const dock = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await dock.find({ type: 'Text', text: 'Wire the save system' })).toBeDefined()
-  expect(await dock.find({ type: 'Text', text: /your move · 12m/ })).toBeDefined()
-  expect(await dock.find({ type: 'Text', text: /1 waiting on you/ })).toBeDefined()
-  await dock.unmount()
-
-  const widget = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, placement: 'widget' } })
-  expect(await widget.find({ type: 'Text', text: '◉' })).toBeDefined()
-  await widget.unmount()
-})
-
-test('a session that stopped beating drops off, and its slot is reused', async ($, on) => {
-  const { files } = engine(on, { files: { [`${ROOT}/beats/slot-0.json`]: beat({ at: NOW - 10 * 60_000 }) } })
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  expect(JSON.parse(files.get(`${ROOT}/beats/slot-0.json`) ?? '{}').id).toBe('me-session')
-  const dock = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await dock.find({ type: 'Text', text: 'Wire the save system' })).toBeUndefined()
-  await dock.unmount()
-})
 
 test('settings are read from, and saved to, the shared file', async ($, on) => {
   const { files, themes } = engine(on, {
@@ -239,63 +190,23 @@ test('settings are read from, and saved to, the shared file', async ($, on) => {
   await ui.unmount()
 })
 
-test('a session you have read is no longer waiting on you', async ($, on) => {
-  engine(on, { files: { [`${ROOT}/beats/slot-0.json`]: beat({ status: 'seen' }) } })
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  const dock = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await dock.find({ type: 'Text', text: /read · 12m/ })).toBeDefined()
-  expect(await dock.find({ type: 'Text', text: /waiting on you/ })).toBeUndefined()
-  await dock.unmount()
-})
 
-test('a session open before the mod loaded is labelled by its first prompt', async ($, on) => {
-  const { files } = engine(on, { firstPrompt: 'Fix the  login\nbug' })
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  expect(JSON.parse(files.get(`${ROOT}/beats/slot-0.json`) ?? '{}').label).toBe('Fix the login bug')
-})
 
-test('clicking another session opens it in the desktop app', async ($, on) => {
-  const { runs } = engine(on, { files: { [`${ROOT}/beats/slot-0.json`]: beat({ hostId: 'local_abc-123' }) } })
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  const dock = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  await dock.press({ key: 'go-other' })
-  expect(runs.filter(r => r[0] === 'explorer.exe')).toEqual([['explorer.exe', 'claude://code/continue?session=local_abc-123']])
-  await dock.unmount()
-})
 
-test('a cleared session stays hidden until it does something new', async ($, on) => {
-  const { files } = engine(on, { files: { [`${ROOT}/beats/slot-0.json`]: beat({}) } })
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  const dock = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  await dock.press({ key: 'hide-other' })
-  expect(await dock.find({ type: 'Text', text: 'Wire the save system' })).toBeUndefined()
-  expect(JSON.parse(files.get(`${ROOT}/hidden.json`) ?? '{}').other).toBe(NOW - 12 * 60_000)
-  await dock.unmount()
-})
 
-test('long-idle sessions fold into an Idle group', async ($, on) => {
-  engine(on, { files: { [`${ROOT}/beats/slot-0.json`]: beat({ status: 'seen', since: NOW - 3 * 3600_000 }) } })
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  const dock = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await dock.find({ type: 'Text', text: /Idle · 1/ })).toBeDefined()
-  expect(await dock.find({ type: 'Text', text: 'Wire the save system' })).toBeUndefined()
-  await dock.press({ key: 'idle-toggle' })
-  expect(await dock.find({ type: 'Text', text: 'Wire the save system' })).toBeDefined()
-  await dock.unmount()
-})
 
-test('sections can be reordered in settings', async ($, on) => {
-  const { files } = engine(on)
+test('sections can be reordered in settings, and old sections drop out', async ($, on) => {
+  const { files } = engine(on, { files: { [`${ROOT}/prefs.json`]: JSON.stringify({ order: ['sessions', 'usage', 'agents', 'tasks', 'plan'] }) } })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'settings' })
-  await ui.press({ key: 'down-sessions' })
-  expect(JSON.parse(files.get(`${ROOT}/prefs.json`) ?? '{}').order).toEqual(['usage', 'sessions', 'agents', 'tasks', 'plan'])
+  await ui.press({ key: 'down-usage' })
+  expect(JSON.parse(files.get(`${ROOT}/prefs.json`) ?? '{}').order).toEqual(['agents', 'usage', 'tasks'])
   await ui.unmount()
 })
 
-test('the band shows sessions and usage, and its button toggles the cockpit', async ($, on) => {
-  const { panes } = engine(on, { files: { [`${ROOT}/beats/slot-0.json`]: beat({}) } })
+test('the band shows usage and spend in pounds, and its button toggles the cockpit', async ($, on) => {
+  const { panes } = engine(on)
   on('ui.panes', () => ({ value: panes.map(id => ({ id })) as never }))
   on('ui.close', (_, e) => {
     panes.splice(panes.indexOf(e.id), 1)
@@ -303,8 +214,10 @@ test('the band shows sessions and usage, and its button toggles the cockpit', as
   })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   const band = await $.ui.mount({ plugin: 'cavalier0-theme', surface: 'desktop', component: 'AbovePrompt', props: { hasSurvey: false } as never })
-  expect(await band.find({ type: 'Text', text: '1 waiting on you' })).toBeDefined()
   expect(await band.find({ type: 'Text', text: '5h 42%' })).toBeDefined()
+  // $1.50 at the fixed rate.
+  expect(await band.find({ type: 'Text', text: '≈£1.19' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: /waiting on you/ })).toBeUndefined()
   expect(panes).toEqual(['cockpit'])
   await band.press({ key: 'cockpit-toggle' })
   expect(panes).toEqual([])
@@ -321,79 +234,11 @@ test('the band can be switched off in settings', async ($, on) => {
   await band.unmount()
 })
 
-const HOST_ENV = {
-  CLAUDE_CODE_HOST_SESSION_ID: 'local_me',
-  CLAUDE_CODE_EXECPATH: 'C:/Data/claude_x/claude-code/2.1/claude.exe',
-  CLAUDE_CODE_ACCOUNT_UUID: 'acc',
-  CLAUDE_CODE_ORGANIZATION_UUID: 'org',
-}
-const RECORD = 'C:/Data/claude_x/claude-code-sessions/acc/org/local_me.json'
-const record = (over: Record<string, unknown>) =>
-  JSON.stringify({ sessionId: 'local_me', lastFocusedAt: 1, isArchived: false, title: 'Custom "theme" mod', ...over })
 
-test("a session is named as the app's sidebar names it", async ($, on) => {
-  const { files } = engine(on, { env: HOST_ENV, files: { [RECORD]: record({}) } })
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  const mine = JSON.parse(files.get(`${ROOT}/beats/slot-0.json`) ?? '{}')
-  expect(mine.label).toBe('Custom "theme" mod')
-  expect(mine.hostId).toBe('local_me')
-})
 
-test('an archived session leaves the list', async ($, on) => {
-  const { files } = engine(on, { env: HOST_ENV, files: { [RECORD]: record({ isArchived: true }) } })
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  expect(JSON.parse(files.get(`${ROOT}/beats/slot-0.json`) ?? '{}').status).toBe('ended')
-})
 
-test('a session in two slots is listed once, by its newest beat', async ($, on) => {
-  engine(on, {
-    files: {
-      [`${ROOT}/beats/slot-0.json`]: beat({ label: 'Old copy', at: NOW - 20_000 }),
-      [`${ROOT}/beats/slot-1.json`]: beat({ label: 'New copy', at: NOW - 2_000 }),
-    },
-  })
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  const dock = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await dock.find({ type: 'Text', text: 'New copy' })).toBeDefined()
-  expect(await dock.find({ type: 'Text', text: 'Old copy' })).toBeUndefined()
-  await dock.unmount()
-})
 
-test('a long title is cut to the pane, so the dismiss button stays in view', async ($, on) => {
-  engine(on, { files: { [`${ROOT}/beats/slot-0.json`]: beat({ label: 'x'.repeat(200) }) } })
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  const dock = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  const title = await dock.find({ type: 'Text', text: /^x+…$/ })
-  expect((title?.text ?? '').length).toBeLessThanOrEqual(PANE.props.bodyColumns)
-  expect(await dock.find({ type: 'Button', key: 'hide-other' } as never)).toBeDefined()
-  await dock.unmount()
-})
 
-test('"waiting on you" can be cleared for all, from the band', async ($, on) => {
-  const { files } = engine(on, { files: { [`${ROOT}/beats/slot-0.json`]: beat({}) } })
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  const band = await $.ui.mount({ plugin: 'cavalier0-theme', surface: 'desktop', component: 'AbovePrompt', props: { hasSurvey: false } as never })
-  await band.press({ key: 'clear-waiting' })
-  expect(await band.find({ type: 'Text', text: /waiting on you/ })).toBeUndefined()
-  expect(JSON.parse(files.get(`${ROOT}/acks.json`) ?? '{}').other).toBe(NOW - 12 * 60_000)
-  await band.unmount()
-})
-
-test('one session can be marked handled from its row, and waits again after its next turn', async ($, on) => {
-  engine(on, {
-    files: {
-      [`${ROOT}/beats/slot-0.json`]: beat({}),
-      [`${ROOT}/acks.json`]: JSON.stringify({ other: NOW - 30 * 60_000 }),
-    },
-  })
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  const dock = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  // Handled 30m ago, but it finished again 12m ago: waiting again.
-  expect(await dock.find({ type: 'Text', text: /1 waiting on you/ })).toBeDefined()
-  await dock.press({ key: 'ack-other' })
-  expect(await dock.find({ type: 'Text', text: /waiting on you/ })).toBeUndefined()
-  await dock.unmount()
-})
 
 test('the Agents header sums the agents and their cost', async ($, on) => {
   engine(on)
@@ -438,17 +283,14 @@ test('the header shows the git branch beside the folder', async ($, on) => {
   await dock.unmount()
 })
 
-test('inside the desktop app, where CLAUDE_CODE_EXECPATH is unset, the record is found under LOCALAPPDATA', async ($, on) => {
-  const appRecord = 'C:/Users/me/AppData/Local/Claude-Data/claude_x/claude-code-sessions/acc/org/local_me.json'
-  const { files } = engine(on, {
-    env: {
-      CLAUDE_CODE_HOST_SESSION_ID: 'local_me',
-      CLAUDE_CODE_ACCOUNT_UUID: 'acc',
-      CLAUDE_CODE_ORGANIZATION_UUID: 'org',
-      LOCALAPPDATA: 'C:/Users/me/AppData/Local',
-    },
-    files: { [appRecord]: record({ title: 'Cut harness release v1.0.3' }) },
-  })
+
+test('the cockpit has no session list or plan, and shows spend in pounds', async ($, on) => {
+  engine(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  expect(JSON.parse(files.get(`${ROOT}/beats/slot-0.json`) ?? '{}').label).toBe('Cut harness release v1.0.3')
+  await $.tool.call({ tool: 'mcp__ccd_turn__update_plan', items: [{ content: 'Fix the bug', status: 'in_progress' }] } as never)
+  const dock = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await dock.find({ type: 'Text', text: /Sessions/ })).toBeUndefined()
+  expect(await dock.find({ type: 'Text', text: 'Fix the bug' })).toBeUndefined()
+  expect(await dock.find({ type: 'Text', text: 'This session ≈£1.19 at API prices' })).toBeDefined()
+  await dock.unmount()
 })

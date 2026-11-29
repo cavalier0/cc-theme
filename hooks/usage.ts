@@ -81,3 +81,9 @@ export const dur = (min: number | undefined): string => {
 }
 
 export const tokens = (n: number): string => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n))
+
+/** Pounds per US dollar, fixed: the spend shown is an estimate at API prices, so a rough rate does. */
+export const USD_TO_GBP = 0.79
+
+/** An API-price estimate the app reports in dollars, shown in pounds. */
+export const gbp = (usd: number): string => `≈£${(usd * USD_TO_GBP).toFixed(2)}`

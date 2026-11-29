@@ -1,19 +1,17 @@
 import { atom, memberOf, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderChildren } from 'claude-code'
 
-import type { AgentRun, BgTask, Beat, EnvInfo, EnvKind, Plan, PlanStep, Prefs, SessionStatus, UsageSnap } from '../types'
+import type { AgentRun, BgTask, EnvInfo, EnvKind, Prefs, UsageSnap } from '../types'
 import { DEFAULT_COLORS, ENV_LABEL, PRESETS, SCENE, SECTIONS, defaultPrefs, isHex, lookFor, sceneSvg } from './look'
 import { SHELLS, replyWithTables, segmentsOf, shellCard, shellOutOf } from './cards'
-import { ackSessions, hideSession, isWaiting, liveBeats, readAcks, readHostRecord, prefsStamp, publishBeat, readBeats, readHidden, readPrefs, readSamples, writePrefs, writeSamples } from './shared'
-import { addSample, dur, tokens, windowsOf } from './usage'
+import { prefsStamp, readPrefs, readSamples, writePrefs, writeSamples } from './shared'
+import { addSample, dur, gbp, tokens, windowsOf } from './usage'
 
 type $ = EngineInterface
 
 const PANE = 'cockpit'
 const TITLE = 'Cockpit'
 const STEP_TOOL = 'mcp__cavalier0-theme__step'
-const PLAN_TOOL = 'mcp__ccd_turn__update_plan'
-const WRAP_TOOL = 'mcp__ccd_turn__wrap_up'
 const STEP_BRIEF =
   `\n\n(Progress: as you work, call ${STEP_TOOL} with done/total steps and a short note so the person can follow along. Optional and silent.)`
 
@@ -22,11 +20,6 @@ const prefsA = atom({ plugin: 'cavalier0-theme', key: 'prefs' } as const, null, 
 const usageA = atom({ plugin: 'cavalier0-theme', key: 'usage' } as const, null, { shape: 'usage-1' })
 const tasksA = atom({ plugin: 'cavalier0-theme', key: 'tasks' } as const, [], { shape: 'tasks-1' })
 const agentsA = atom({ plugin: 'cavalier0-theme', key: 'agents' } as const, [], { shape: 'agents-1' })
-const planA = atom({ plugin: 'cavalier0-theme', key: 'plan' } as const, null, { shape: 'plan-1' })
-const sessionsA = atom({ plugin: 'cavalier0-theme', key: 'sessions' } as const, [], { shape: 'sessions-1' })
-const acksA = atom({ plugin: 'cavalier0-theme', key: 'acks' } as const, {}, { shape: 'acks-1' })
-const hiddenA = atom({ plugin: 'cavalier0-theme', key: 'hidden' } as const, {}, { shape: 'hidden-1' })
-const meA = atom({ plugin: 'cavalier0-theme', key: 'me' } as const, null, { shape: 'me-1' })
 const viewA = atom({ plugin: 'cavalier0-theme', key: 'view' } as const, 'main')
 const nowA = atom({ plugin: 'cavalier0-theme', key: 'now' } as const, 0)
 const commandA = atom({ plugin: 'cavalier0-theme', key: 'command' } as const, '')
@@ -135,23 +128,7 @@ const refreshUsage = async ($: $, given?: Awaited<ReturnType<$['session']['usage
   await update($, usageA, () => snap)
 }
 
-// ---------------------------------------------------------------- mission control
-
-const setStatus = async ($: $, status: SessionStatus) => {
-  const at = await $.clock.now()
-  await update($, meA, m => (m?.status === status ? m : { slot: -1, startedAt: at, ...m, status, since: at }))
-}
-
-/**
- * When this session's reply was last drawn on screen. A drawing may not write state,
- * so the render hook notes it here and the heartbeat acts on it. A turn that ends while
- * you watch is drawn just before it completes: the grace covers that.
- */
-const seen = { at: 0 }
-/** The desktop app's session ids, as its `claude://code/continue?session=` link takes them. */
-const HOST_ID = /^local_[A-Za-z0-9-]{1,64}$/
-/** A session that has sat read or untouched this long goes into the Idle group. */
-const IDLE_MS = 60 * 60_000
+// ---------------------------------------------------------------- background tasks
 
 /** The branch checked out in the session's folder, or undefined outside a repository. */
 async function branchOf($: $): Promise<string | undefined> {
@@ -208,93 +185,6 @@ async function recordBackground($: $, tool: string, input: Record<string, unknow
     status: 'running',
   }
   await update($, tasksA, list => [...list.filter(t => t.id !== id), task].slice(-30))
-}
-
-/** Marks sessions handled, so they stop counting as waiting on you until they finish again. */
-async function clearWaiting($: $, done: Beat[]) {
-  if (done.length === 0) return
-  const live = (await read($, sessionsA)).map(b => b.id)
-  const acks = await ackSessions($, done, live)
-  await update($, acksA, () => acks)
-}
-
-/** Brings the desktop app to that session, through the app's own deep link. */
-async function openSession($: $, hostId: string) {
-  if (!HOST_ID.test(hostId)) return
-  // explorer.exe hands a claude:// link to the desktop app; it exits 1 even when it worked.
-  await $.process.run(['explorer.exe', `claude://code/continue?session=${hostId}`]).catch(() => $.ui.toast('Could not switch to that session'))
-}
-const SEEN_GRACE_MS = 3000
-
-/** The desktop app's record of this session, re-read every 15 seconds. */
-const host: { at: number; title?: string; isArchived: boolean; focusedAt?: number } = { at: 0, isArchived: false }
-
-/** A first prompt as a label: without the tags the app wraps around it, and not a resumed session's summary. */
-const promptLabel = (text: string): string | undefined => {
-  const plain = text.replace(/<([a-z-]+)[^>]*>[\s\S]*?<\/\1>/gi, ' ').replace(/\s+/g, ' ').trim()
-  if (!plain || plain.startsWith('<') || plain.startsWith('This session is being continued')) return undefined
-  return plain
-}
-
-let lastBeat = ''
-let lastBeatAt = 0
-
-/** Writes this session's beat (when it changed, or every 30s to stay live) and reads everyone's. */
-const pulse = async ($: $) => {
-  const at = await $.clock.now()
-  const me = await read($, meA)
-  const env = await read($, envA)
-  if (!me || !env) return
-  const plan = await read($, planA)
-  const agents = await read($, agentsA)
-  const usage = await read($, usageA)
-  const steps = plan?.steps ?? []
-  const current = steps.find(s => s.status === 'in_progress')
-  const id = await $.session.id()
-  const hostId = await $.env.get('CLAUDE_CODE_HOST_SESSION_ID')
-  const isHosted = !!hostId && HOST_ID.test(hostId)
-  if (isHosted && at - host.at > 15_000) {
-    const rec = await readHostRecord($, hostId)
-    Object.assign(host, { at, title: rec?.title, isArchived: rec?.isArchived ?? false, focusedAt: rec?.lastFocusedAt })
-  }
-  // You switched to this session since it finished: it is no longer waiting on you.
-  if (me.status === 'waiting' && host.focusedAt !== undefined && host.focusedAt >= me.since) {
-    await setStatus($, 'seen')
-    return pulse($)
-  }
-  const beat: Beat = {
-    id,
-    ...(isHosted ? { hostId } : {}),
-    ...(host.title ? { title: host.title } : {}),
-    kind: env.kind,
-    detail: env.detail,
-    label: clip(host.title ?? current?.content ?? me.firstPrompt ?? 'New session', 80),
-    status: host.isArchived ? 'ended' : me.status,
-    since: me.since,
-    startedAt: me.startedAt,
-    stepsDone: steps.filter(s => s.status === 'completed').length,
-    stepsTotal: steps.length,
-    agents: agents.filter(a => a.status === 'running').length,
-    contextPercent: usage?.contextPercent,
-    costUsd: usage?.costUsd,
-    at,
-  }
-  const shape = JSON.stringify({ ...beat, at: 0 })
-  if (shape !== lastBeat || at - lastBeatAt > 30_000 || me.slot < 0) {
-    const slot = await publishBeat($, beat, me.slot)
-    lastBeat = shape
-    lastBeatAt = at
-    if (slot !== me.slot) await update($, meA, m => (m ? { ...m, slot } : m))
-  }
-  const live = liveBeats(await readBeats($), at)
-  // This session's own row is drawn from its live state, not from what it last wrote.
-  const merged = live.some(b => b.id === id) ? live.map(b => (b.id === id ? beat : b)) : [...live, beat]
-  const hidden = await readHidden($)
-  if (JSON.stringify(hidden) !== JSON.stringify(await read($, hiddenA))) await update($, hiddenA, () => hidden)
-  const acks = await readAcks($)
-  if (JSON.stringify(acks) !== JSON.stringify(await read($, acksA))) await update($, acksA, () => acks)
-  const before = await read($, sessionsA)
-  if (JSON.stringify(before) !== JSON.stringify(merged)) await update($, sessionsA, () => merged)
 }
 
 // ---------------------------------------------------------------- agents
@@ -369,44 +259,6 @@ const expand = async ($: $) => {
   await $.ui.open({ id: PANE, title: TITLE }).catch(() => undefined)
 }
 
-// ---------------------------------------------------------------- plan
-
-const applyPlan = (steps: PlanStep[], input: Record<string, unknown>, at: number): PlanStep[] => {
-  const set = (s: PlanStep, status: PlanStep['status']): PlanStep =>
-    s.status === status
-      ? s
-      : {
-          ...s,
-          status,
-          ...(status === 'in_progress' ? { startedAt: s.startedAt ?? at } : {}),
-          ...(status === 'completed' ? { endedAt: at, startedAt: s.startedAt ?? at } : {}),
-        }
-  let out = steps
-  if (Array.isArray(input.items)) {
-    out = (input.items as { content?: string; status?: string }[]).map((it, i) => {
-      const status = (it.status === 'completed' || it.status === 'in_progress' ? it.status : 'pending') as PlanStep['status']
-      const prev = steps.find(s => s.content === it.content) ?? steps[i]
-      const kept = prev && prev.content === it.content ? prev : undefined
-      return set({ content: String(it.content ?? ''), status: kept?.status ?? 'pending', startedAt: kept?.startedAt, endedAt: kept?.endedAt }, status)
-    })
-  }
-  if (input.advance === true) {
-    const cur = out.findIndex(s => s.status === 'in_progress')
-    if (cur >= 0) out = out.map((s, i) => (i === cur ? set(s, 'completed') : s))
-    const nxt = out.findIndex(s => s.status === 'pending')
-    if (nxt >= 0) out = out.map((s, i) => (i === nxt ? set(s, 'in_progress') : s))
-  }
-  if (Array.isArray(input.done)) {
-    const done = (input.done as number[]).map(n => n - 1)
-    out = out.map((s, i) => (done.includes(i) ? set(s, 'completed') : s))
-  }
-  if (typeof input.start === 'number') {
-    const st = input.start - 1
-    out = out.map((s, i) => (i === st ? set(s, 'in_progress') : s))
-  }
-  return out
-}
-
 // ---------------------------------------------------------------- register
 
 export const register: Register = on => {
@@ -422,7 +274,7 @@ export const register: Register = on => {
     await update($, prefsA, () => prefs)
     await applyLook($)
 
-    await $.command.register({ name: 'cockpit', description: 'Open the cockpit pane (usage, agents, plan); `/cockpit settings` for colours and toggles' })
+    await $.command.register({ name: 'cockpit', description: 'Open the cockpit pane (usage, agents, background tasks); `/cockpit settings` for colours and toggles' })
     await $.tool.register({
       name: 'step',
       description:
@@ -442,19 +294,6 @@ export const register: Register = on => {
     await refreshUsage($).catch(() => undefined)
     void $.ui.open({ id: PANE, title: TITLE, placement: 'widget' })
 
-    const startedAt = (await $.session.usage().catch(() => undefined))?.startedAt || (await $.clock.now())
-    const kept = await read($, meA)
-    if (!kept) await update($, meA, () => ({ status: 'starting' as const, since: startedAt, startedAt, slot: -1 }))
-    // A session resumed or already open before the mod loaded: label it by its first prompt.
-    if (!(await read($, meA))?.firstPrompt) {
-      const first = (await $.session.messages().catch(() => []))
-        .filter(m => m.role === 'user')
-        .map(m => promptLabel(m.text))
-        .find(text => text !== undefined)
-      if (first) await update($, meA, m => (m ? { ...m, firstPrompt: clip(first, 80) } : m))
-    }
-    await pulse($).catch(() => undefined)
-
     // A light heartbeat: clocks for running agents every second, usage every minute.
     let ticks = 0
     $.clock.every(1000, () => {
@@ -466,19 +305,12 @@ export const register: Register = on => {
         if (running || ticks % 30 === 0) await update($, nowA, () => t)
         if (running && ticks % 2 === 0) await syncAgents($)
         if (ticks % 60 === 0) await refreshUsage($).catch(() => undefined)
-        // You opened this session and its reply was on screen: it is no longer waiting on you.
-        const me = await read($, meA)
-        if (me?.status === 'waiting' && seen.at >= me.since - SEEN_GRACE_MS) {
-          await setStatus($, 'seen')
-          await pulse($).catch(() => undefined)
-        }
         if (ticks % 30 === 0) {
           const branch = await branchOf($).catch(() => undefined)
           await update($, envA, en => (en && en.branch !== branch ? { ...en, branch } : en))
         }
         if (ticks % 3 === 0) await settleTasks($).catch(() => undefined)
         if (ticks % 5 === 0) {
-          await pulse($).catch(() => undefined)
           await followPrefs($).catch(() => undefined)
           await update($, nowA, () => t)
         }
@@ -587,62 +419,10 @@ export const register: Register = on => {
       await update($, agentsA, list => (list.some(a => a.id === id) ? list.map(a => (a.id === id ? { ...a, action, actions: a.actions + 1 } : a)) : list))
     }
 
-    if (!e.agentId && (tool === PLAN_TOOL || tool === 'TodoWrite')) {
-      const at = await $.clock.now()
-      const plan =
-        tool === 'TodoWrite'
-          ? {
-              items: ((input.todos as { content?: string; status?: string }[] | undefined) ?? []).map(t => ({ content: t.content, status: t.status })),
-            }
-          : input
-      const had = await read($, planA)
-      const updated = await update($, planA, p => ({ steps: applyPlan(p?.steps ?? [], plan, at), updatedAt: at }))
-      if (!had?.steps.length && updated?.steps.length) await expand($)
-    }
-    if (!e.agentId && tool === WRAP_TOOL) {
-      const at = await $.clock.now()
-      await update($, planA, p => (p ? { steps: p.steps.map(s => (s.status === 'completed' ? s : { ...s, status: 'completed' as const, endedAt: at })), updatedAt: at } : p))
-    }
     return next(e)
   }).catch(($, e, next) => next(e)) // an observer: a failure here never blocks the call
 
-  // ---- this session's status, for mission control
-  on('prompt.submit', async ($, e, next) => {
-    const text = promptLabel(e.text)
-    if (text && !e.isMeta) await update($, meA, m => (m && !m.firstPrompt ? { ...m, firstPrompt: clip(text, 80) } : m))
-    return next(e)
-  })
-
-  on('turn.start', async ($, e, next) => {
-    if (!e.agentId) {
-      await setStatus($, 'working')
-      void pulse($).catch(() => undefined)
-    }
-    return next(e)
-  })
-
-  on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
-    if (e.agentId) return next(e)
-    await setStatus($, 'asking')
-    void pulse($).catch(() => undefined)
-    try {
-      return await next(e)
-    } finally {
-      await setStatus($, 'working')
-    }
-  }).catch(($, e, next) => next(e))
-
-  on('session.end', async ($, e, next) => {
-    await setStatus($, 'ended')
-    await pulse($).catch(() => undefined)
-    return next(e)
-  })
-
   on('turn.complete', async ($, e, next) => {
-    if (!e.agentId) {
-      await setStatus($, 'waiting')
-      void pulse($).catch(() => undefined)
-    }
     if (e.agentId) {
       const id = e.agentId
       const at = await $.clock.now()
@@ -671,44 +451,29 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
-    if (e.props.onScreen) seen.at = await $.clock.now()
     if (e.surface !== 'desktop' && e.surface !== 'mobile') return next(e)
     const segments = segmentsOf(e.props.text)
     if (!segments) return next(e)
     return replyWithTables($.ui.resolve(e), await accentOf($), segments)
   })
 
-  // ---- the band above the prompt: sessions at a glance, usage, and the cockpit's toggle
+  // ---- the band above the prompt: usage, spend, and the cockpit's toggle
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const prefs = (await read($, prefsA)) ?? defaultPrefs()
     if (e.props.hasSurvey || !prefs.band) return next(e)
     const { Box, Button, Text } = $.ui.resolve(e)
-    const hidden = await read($, hiddenA)
-    const sessions = (await read($, sessionsA)).filter(b => !(hidden[b.id] !== undefined && b.since <= hidden[b.id]!))
     const usage = await read($, usageA)
-    const meId = (await read($, meA)) ? await $.session.id() : ''
-    const acks = await read($, acksA)
-    const waiting = sessions.filter(b => b.id !== meId && isWaiting(b, acks))
     const tone = (pct: number | undefined) => (pct === undefined ? undefined : pct >= 90 ? 'error' : pct >= 75 ? 'warning' : undefined)
     const pct = (w: UsageSnap['fiveHour']) => (w ? `${Math.round(w.percent)}%` : '–')
     return (
       <Box flexDirection="row" gap={1} alignItems="center">
         <Box flexDirection="row" gap={1} flexGrow={1} flexShrink={1} alignItems="center">
-          {sessions.length > 1
-            ? sessions.map(b => (
-                <Text key={`bd-${b.id}`} color={prefs.colors[b.kind] ?? DEFAULT_COLORS[b.kind]}>
-                  {b.id !== meId && isWaiting(b, acks) ? '◉' : b.status === 'working' ? '●' : '○'}
-                </Text>
-              ))
-            : null}
-          {waiting.length > 0 ? <Text color="warning">{`${waiting.length} waiting on you`}</Text> : null}
-          {waiting.length > 0 ? <Button key="clear-waiting" plain dimColor label="✓" onPress={() => void clearWaiting($, waiting)} /> : null}
-          <Text dimColor>·</Text>
           <Text dimColor={!tone(usage?.fiveHour?.percent)} color={tone(usage?.fiveHour?.percent)}>{`5h ${pct(usage?.fiveHour)}`}</Text>
           <Text dimColor={!tone(usage?.week?.percent)} color={tone(usage?.week?.percent)}>{`wk ${pct(usage?.week)}`}</Text>
           {usage?.contextPercent !== undefined ? (
             <Text dimColor={!tone(usage.contextPercent)} color={tone(usage.contextPercent)}>{`ctx ${Math.round(usage.contextPercent)}%`}</Text>
           ) : null}
+          {usage?.costUsd !== undefined ? <Text dimColor>{gbp(usage.costUsd)}</Text> : null}
         </Box>
         <Button key="cockpit-toggle" label="Cockpit" onPress={() => void toggleCockpit($)} />
       </Box>
@@ -720,7 +485,7 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         <Button key="toggle-cockpit" onPress={() => void toggleCockpit($)}>
-          Toggle cockpit <Text dimColor>Usage, sessions, agents, plan</Text>
+          Toggle cockpit <Text dimColor>Usage, agents, background tasks</Text>
         </Button>
       </Box>
     )
@@ -740,11 +505,7 @@ export const register: Register = on => {
     const prefs = (await read($, prefsA)) ?? defaultPrefs()
     const usage = await read($, usageA)
     const agents = await read($, agentsA)
-    const plan = await read($, planA)
     const view = await read($, viewA)
-    const hidden = await read($, hiddenA)
-    const sessions = (await read($, sessionsA)).filter(b => !(hidden[b.id] !== undefined && b.since <= hidden[b.id]!))
-    const meId = (await read($, meA)) ? await $.session.id() : ''
     const now = (await read($, nowA)) || Date.now()
     const kind: EnvKind = env?.kind ?? 'local'
     const accent = prefs.colors[kind] ?? DEFAULT_COLORS[kind]
@@ -793,111 +554,10 @@ export const register: Register = on => {
 
     const running = agents.filter(a => a.status === 'running')
 
-    // ---- mission control: every live session on this machine
-    const acks = await read($, acksA)
-    const needsYou = (b: Beat) => isWaiting(b, acks)
-    const waiting = sessions.filter(b => b.id !== meId && needsYou(b))
-    const colorOfKind = (k: EnvKind) => prefs.colors[k] ?? DEFAULT_COLORS[k]
-    const statusOf = (b: Beat): { text: string; color?: string; dim?: boolean } => {
-      const ago = dur((now - b.since) / 60_000)
-      switch (b.status) {
-        case 'asking':
-          return { text: `needs an answer · ${ago}`, color: 'warning' }
-        case 'waiting':
-          return { text: `your move · ${ago}`, color: 'warning' }
-        case 'seen':
-          return { text: `read · ${ago}`, dim: true }
-        case 'working':
-          return { text: `working · ${ago}`, color: colorOfKind(b.kind) }
-        default:
-          return { text: 'new', dim: true }
-      }
-    }
-    const dots =
-      sessions.length > 1 ? (
-        <Box flexDirection="row" gap={1} flexWrap="wrap" alignItems="center">
-          {sessions.map(b => (
-            <Text key={`dot-${b.id}`} color={colorOfKind(b.kind)} bold={b.id === meId}>
-              {needsYou(b) && b.id !== meId ? '◉' : b.status === 'working' ? '●' : '○'}
-            </Text>
-          ))}
-          <Text dimColor size="footnote">
-            {waiting.length ? `${waiting.length} waiting on you` : `${sessions.length} sessions`}
-          </Text>
-          {waiting.length ? <Button key="clear-waiting" plain dimColor label="✓" onPress={() => void clearWaiting($, waiting)} /> : null}
-        </Box>
-      ) : null
-    const sessionRow = (b: Beat) => {
-      const st = statusOf(b)
-      const isMe = b.id === meId
-      const facts = [
-        b.detail,
-        b.stepsTotal ? `${b.stepsDone}/${b.stepsTotal} steps` : '',
-        b.agents ? `${b.agents} agent${b.agents > 1 ? 's' : ''}` : '',
-        b.contextPercent !== undefined ? `ctx ${Math.round(b.contextPercent)}%` : '',
-        b.costUsd !== undefined ? `~$${b.costUsd.toFixed(2)}` : '',
-      ].filter(Boolean)
-      const room = Math.max(12, (e.props.bodyColumns ?? 40) - 8)
-      const title = (
-        <Text bold={!isMe || needsYou(b)} wrap="truncate-end">
-          {clip(isMe ? `${b.label} (this session)` : b.label, room)}
-        </Text>
-      )
-      const hostId = b.hostId
-      const live = sessions.map(x => x.id)
-      return (
-        <Box key={`s-${b.id}`} flexDirection="row" gap={1} width="100%">
-          <Box flexShrink={0}>
-            {needsYou(b) && !isMe ? (
-              <Button key={`ack-${b.id}`} plain onPress={() => void clearWaiting($, [b])}>
-                <Text color={colorOfKind(b.kind)}>◉</Text>
-              </Button>
-            ) : (
-              <Text color={colorOfKind(b.kind)}>▌</Text>
-            )}
-          </Box>
-          <Box flexDirection="column" flexShrink={1} flexGrow={1} minWidth={0} overflow="hidden">
-            {!isMe && hostId ? (
-              <Button key={`go-${b.id}`} plain onPress={() => void openSession($, hostId)}>
-                {title}
-              </Button>
-            ) : (
-              title
-            )}
-            <Text size="footnote" color={st.color} dimColor={st.dim}>
-              {`${ENV_LABEL[b.kind].toLowerCase()} · ${st.text}`}
-            </Text>
-            <Text size="footnote" dimColor wrap="truncate-end">
-              {clip(facts.join(' · '), room + 6)}
-            </Text>
-          </Box>
-          <Box flexShrink={0}>
-          <Button
-            key={`hide-${b.id}`}
-            plain
-            dimColor
-            label="✕"
-            onPress={() =>
-              void (async () => {
-                await hideSession($, b.id, b.since, live)
-                await update($, hiddenA, h => ({ ...h, [b.id]: b.since }))
-              })()
-            }
-          />
-          </Box>
-        </Box>
-      )
-    }
-    const isIdle = (b: Beat) => b.id !== meId && (b.status === 'seen' || b.status === 'starting') && now - b.since > IDLE_MS
-    const order = (list: Beat[]) => [...list.filter(b => needsYou(b) && b.id !== meId), ...list.filter(b => !(needsYou(b) && b.id !== meId))]
-    const active = order(sessions.filter(b => !isIdle(b)))
-    const idle = sessions.filter(isIdle)
-
     if (isWidget && view !== 'settings') {
       return (
         <Box flexDirection="column" gap={1}>
           {chip}
-          {dots}
           {windowRow('5h', '5h', usage?.fiveHour)}
           {windowRow('wk', 'Week', usage?.week)}
           {contextRow}
@@ -1041,7 +701,7 @@ export const register: Register = on => {
           {a.stepTotal ? <Progress label="Steps" value={a.stepDone ?? 0} max={a.stepTotal} valueText={`${a.stepDone ?? 0}/${a.stepTotal}`} color={accent} /> : null}
           {!isFolded('briefs') && <Text dimColor size="footnote" maxLines={2}>{a.brief}</Text>}
           <Text dimColor size="footnote">
-            {`${a.model ?? a.type} · ${dur(elapsed)} · ${a.actions} actions · ${tokens(a.tokens)} tok${ctx}${a.costUsd !== undefined ? ` · ~$${a.costUsd.toFixed(2)}` : ''}`}
+            {`${a.model ?? a.type} · ${dur(elapsed)} · ${a.actions} actions · ${tokens(a.tokens)} tok${ctx}${a.costUsd !== undefined ? ` · ${gbp(a.costUsd)}` : ''}`}
           </Text>
         </Box>
       )
@@ -1078,42 +738,12 @@ export const register: Register = on => {
       ? [
           running.length ? `${running.length} running` : '',
           `${agents.length} total`,
-          agents.some(a => a.costUsd !== undefined) ? `~$${agentsCost.toFixed(2)}` : '',
+          agents.some(a => a.costUsd !== undefined) ? gbp(agentsCost) : '',
         ]
           .filter(Boolean)
           .join(' · ')
       : 'none'
-    const steps = plan?.steps ?? []
-    const doneCount = steps.filter(s => s.status === 'completed').length
-    const idleOpen = prefs.folded.includes('idle:open')
-
     const blocks: Record<string, RenderChildren> = {
-      sessions: (
-        <Box key="b-sessions" flexDirection="column" gap={1}>
-          {header('sessions', 'Sessions', `${sessions.length} live${waiting.length ? ` · ${waiting.length} waiting on you` : ''}`)}
-          {!isFolded('sessions') && (
-            <Box flexDirection="column" gap={1}>
-              {waiting.length > 0 && (
-                <Button key="clear-waiting" plain onPress={() => void clearWaiting($, waiting)}>
-                  <Text dimColor>{`✓ Mark ${waiting.length === 1 ? 'it' : `all ${waiting.length}`} handled`}</Text>
-                </Button>
-              )}
-              {active.map(sessionRow)}
-              {idle.length > 0 && (
-                <Button
-                  key="idle-toggle"
-                  plain
-                  onPress={() => void savePrefs($, p => ({ ...p, folded: idleOpen ? p.folded.filter(x => x !== 'idle:open') : [...p.folded, 'idle:open'] }))}
-                >
-                  <Text dimColor>{`${idleOpen ? '▾' : '▸'} Idle · ${idle.length}`}</Text>
-                </Button>
-              )}
-              {idleOpen && idle.map(sessionRow)}
-              {sessions.length <= 1 && <Text dimColor size="footnote">Other sessions on this PC show up here once they run this mod.</Text>}
-            </Box>
-          )}
-        </Box>
-      ),
       usage: (
         <Box key="b-usage" flexDirection="column" gap={1}>
           {header('usage', 'Usage', usage?.model)}
@@ -1122,7 +752,7 @@ export const register: Register = on => {
               {windowRow('5h', '5-hour', usage?.fiveHour)}
               {windowRow('wk', 'Weekly', usage?.week)}
               {contextRow}
-              {usage?.costUsd !== undefined && <Text dimColor size="footnote">{`This session ≈ $${usage.costUsd.toFixed(2)} at API prices`}</Text>}
+              {usage?.costUsd !== undefined && <Text dimColor size="footnote">{`This session ${gbp(usage.costUsd)} at API prices`}</Text>}
             </Box>
           )}
         </Box>
@@ -1147,30 +777,6 @@ export const register: Register = on => {
               {tasks.length === 0 && <Text dimColor size="footnote">Commands and watchers left running in the background show up here.</Text>}
               {liveTasks.map(taskRow)}
               {pastTasks.map(taskRow)}
-            </Box>
-          )}
-        </Box>
-      ),
-      plan: (
-        <Box key="b-plan" flexDirection="column" gap={1}>
-          {header('plan', 'Plan', steps.length ? `${doneCount}/${steps.length}` : 'none yet')}
-          {!isFolded('plan') && (
-            <Box flexDirection="column">
-              {steps.length === 0 && <Text dimColor size="footnote">The current plan's steps show up here.</Text>}
-              {steps.map((s, i) => {
-                const took = s.startedAt ? dur(((s.endedAt ?? now) - s.startedAt) / 60_000) : ''
-                return (
-                  <Box key={`p-${i}`} flexDirection="row" gap={1}>
-                    <Text color={s.status === 'completed' ? 'success' : s.status === 'in_progress' ? accent : undefined} dimColor={s.status === 'pending'}>
-                      {s.status === 'completed' ? '✓' : s.status === 'in_progress' ? '▸' : '○'}
-                    </Text>
-                    <Text bold={s.status === 'in_progress'} dimColor={s.status === 'completed'}>
-                      {s.content}
-                    </Text>
-                    {took && s.status !== 'pending' ? <Text dimColor size="footnote">{took}</Text> : null}
-                  </Box>
-                )
-              })}
             </Box>
           )}
         </Box>
