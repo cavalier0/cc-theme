@@ -20,7 +20,8 @@ const engine = (
   on: On,
   opts: { remote?: boolean; cwd?: string; repoRoot?: string | null; files?: Record<string, string>; firstPrompt?: string; env?: Record<string, string>; tools?: Record<string, unknown>; git?: string; realClock?: boolean } = {},
 ) => {
-  const k = (p: string) => p.replace(/\\/g, '/')
+  // The engine resolves a Windows path against the working directory on other systems: keep the drive-rooted tail.
+  const k = (p: string) => p.replace(/\\/g, '/').replace(/^.*?(?=[A-Za-z]:\/)/, '')
   on('session.messages', () => ({
     value: opts.firstPrompt ? [{ role: 'user', text: '<system-reminder>x</system-reminder>', toolUses: [] }, { role: 'user', text: opts.firstPrompt, toolUses: [] }] : [],
   }))

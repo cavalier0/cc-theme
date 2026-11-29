@@ -613,7 +613,7 @@ export const register: Register = on => {
       const beatsReset = w.fullInMin !== undefined && (w.resetInMin === undefined || w.fullInMin < w.resetInMin)
       const warn = w.percent >= 75 ? level(w.percent) : beatsReset ? 'warning' : undefined
       return (
-        <Box key={key} {...(isWidget ? { flexDirection: 'column' as const } : tileProps(warn))}>
+        <Box key={key} {...tileProps(warn)}>
           <Progress label={label} value={w.percent} max={100} valueText={`${Math.round(w.percent)}% · resets ${dur(w.resetInMin)}`} color={level(w.percent)} />
           {!isWidget && (
             <Text size="footnote" color={beatsReset ? 'warning' : undefined} dimColor={!beatsReset}>
@@ -639,12 +639,10 @@ export const register: Register = on => {
         color={level(ctxPct)}
       />
     )
-    const contextRow = isWidget ? (
-      contextBar
-    ) : (
+    const contextRow = (
       <Box key="ctx-tile" {...tileProps(ctxPct !== undefined && ctxPct >= 75 ? level(ctxPct) : undefined)}>
         {contextBar}
-        {usage?.costUsd !== undefined && <Text dimColor size="footnote">{`This session ${gbp(usage.costUsd)} at API prices`}</Text>}
+        {!isWidget && usage?.costUsd !== undefined && <Text dimColor size="footnote">{`This session ${gbp(usage.costUsd)} at API prices`}</Text>}
       </Box>
     )
 
@@ -657,7 +655,11 @@ export const register: Register = on => {
           {windowRow('5h', '5h', usage?.fiveHour)}
           {windowRow('wk', 'Week', usage?.week)}
           {contextRow}
-          {running.length > 0 && <Text color={accent}>{`${running.length} agent${running.length > 1 ? 's' : ''} working`}</Text>}
+          {running.length > 0 && (
+            <Box key="w-agents" {...tileProps(accent)}>
+              <Text color={accent}>{`● ${running.length} agent${running.length > 1 ? 's' : ''} working`}</Text>
+            </Box>
+          )}
         </Box>
       )
     }
