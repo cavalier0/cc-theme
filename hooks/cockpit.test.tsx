@@ -304,6 +304,49 @@ test('a running command shows its latest output line, the band counts it, and it
   expect(notes.some(n => /Finished after .*: Run tests/.test(n))).toBe(true)
 })
 
+test('a task the engine no longer lists at a turn end is marked ended, without a notification', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  engine(on, { realClock: true, tools: { Bash: { stdout: '', stderr: '', backgroundTaskId: 'old1' } } })
+  const notes: string[] = []
+  on('ui.notify', (_, e) => {
+    notes.push(e.text)
+    return { value: { isSent: true, channel: 'desktop' } as never }
+  })
+  on('classic.Stop', () => ({}) as never)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'render.sh', description: 'Render preview', run_in_background: true } as never)
+  // Still in flight at the first turn end: stays running.
+  await $.classic.Stop({ stop_hook_active: false, background_tasks: [{ id: 'old1', type: 'shell', status: 'running', description: 'Render preview' }] } as never)
+  await clock.advance(90_000)
+  let dock = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await dock.find({ type: 'Text', text: /command · running/ })).toBeDefined()
+  await dock.unmount()
+  // Gone at the next (a restart killed it): ended after the grace period.
+  await $.classic.Stop({ stop_hook_active: false, background_tasks: [] } as never)
+  await clock.advance(90_000)
+  dock = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await dock.find({ type: 'Text', text: /command · ended/ })).toBeDefined()
+  await dock.unmount()
+  expect(notes).toEqual([])
+})
+
+test('a command\'s output is found under the Windows temp folder when the result names no path', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const out = 'C:/Users/me/AppData/Local/Temp/claude/C--code-app/me-session/tasks/bg3.output'
+  engine(on, {
+    realClock: true,
+    env: { TEMP: 'C:\\Users\\me\\AppData\\Local\\Temp' },
+    tools: { Bash: { stdout: '', stderr: '', backgroundTaskId: 'bg3' } },
+    files: { [out]: 'frame 1200/2880\n' },
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'ffmpeg …', description: 'Render', run_in_background: true } as never)
+  await clock.advance(4000)
+  const dock = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await dock.find({ type: 'Text', text: 'frame 1200/2880' })).toBeDefined()
+  await dock.unmount()
+})
+
 test('a watcher is listed until its deadline', async ($, on) => {
   engine(on, { tools: { Monitor: { taskId: 'm1', timeoutMs: 600_000 } } })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })

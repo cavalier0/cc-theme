@@ -16,10 +16,13 @@ export type BgTask = {
   startedAt: number
   /** A watcher's own deadline, when it has one. */
   deadline?: number
-  status: 'running' | 'done' | 'failed' | 'stopped'
+  /** `ended`: gone from the engine's list of background work with no end notice, so its outcome is unknown. */
+  status: 'running' | 'done' | 'failed' | 'stopped' | 'ended'
   endedAt?: number
-  /** Where the command writes its output, when known. */
+  /** Where the command writes its output, once found. */
   outPath?: string
+  /** Places its output may be, tried until one exists. */
+  outTries?: string[]
   /** The latest line of that output: what it is doing now. */
   lastLine?: string
 }
