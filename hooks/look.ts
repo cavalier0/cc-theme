@@ -28,11 +28,9 @@ export const PRESETS: { label: string; hex: string }[] = [
 export const ENV_LABEL: Record<EnvKind, string> = { local: 'LOCAL', cloud: 'CLOUD', worktree: 'WORKTREE' }
 
 export const SECTIONS: { id: string; title: string }[] = [
-  { id: 'sessions', title: 'Sessions' },
   { id: 'usage', title: 'Usage' },
   { id: 'agents', title: 'Agents' },
   { id: 'tasks', title: 'Background' },
-  { id: 'plan', title: 'Plan' },
 ]
 
 export const defaultPrefs = (): Prefs => ({ colors: { ...DEFAULT_COLORS }, sound: true, backdrop: true, folded: [], order: SECTIONS.map(s => s.id), band: true })

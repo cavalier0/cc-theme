@@ -70,39 +70,6 @@ export type AgentRun = {
   stepNote?: string
 }
 
-export type PlanStep = { content: string; status: 'pending' | 'in_progress' | 'completed'; startedAt?: number; endedAt?: number }
-
-export type Plan = { steps: PlanStep[]; updatedAt: number }
-
-/** `seen`: the turn ended and you have looked at the reply since, but not answered. */
-export type SessionStatus = 'starting' | 'working' | 'asking' | 'waiting' | 'seen' | 'ended'
-
-/** One live session's heartbeat, shared with every other session on this machine. */
-export type Beat = {
-  id: string
-  /** The desktop app's own id for the session (`local_…`), which a deep link opens. */
-  hostId?: string
-  /** The session's name as the desktop app's sidebar shows it. */
-  title?: string
-  kind: EnvKind
-  detail: string
-  /** What the session is about: its plan's current step, else its first prompt. */
-  label: string
-  status: SessionStatus
-  /** When the status last changed. */
-  since: number
-  startedAt: number
-  stepsDone: number
-  stepsTotal: number
-  agents: number
-  contextPercent?: number
-  costUsd?: number
-  /** When this beat was written. */
-  at: number
-}
-
-export type Me = { status: SessionStatus; since: number; startedAt: number; firstPrompt?: string; slot: number }
-
 declare module 'claude-code' {
   interface PluginState {
     'cavalier0-theme': {
@@ -111,14 +78,6 @@ declare module 'claude-code' {
       usage: Shaped<UsageSnap | null>
       agents: Shaped<AgentRun[]>
       tasks: Shaped<BgTask[]>
-      plan: Shaped<Plan | null>
-      /** Every live session on this machine, this one included. */
-      sessions: Shaped<Beat[]>
-      /** Sessions you cleared from the list, by id: hidden until they do something after this time. */
-      hidden: Shaped<Record<string, number>>
-      /** Waiting sessions you marked handled, by id: not waiting on you until they finish another turn. */
-      acks: Shaped<Record<string, number>>
-      me: Shaped<Me | null>
       view: 'main' | 'settings'
       now: number
       /** A shell call's command, by tool_use_id. */
