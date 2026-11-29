@@ -27,6 +27,14 @@ export const PRESETS: { label: string; hex: string }[] = [
 
 export const ENV_LABEL: Record<EnvKind, string> = { local: 'LOCAL', cloud: 'CLOUD', worktree: 'WORKTREE' }
 
+/** `hex` blended into the dark ground at `t` (0..1): an opaque tint every surface can paint. */
+export const tint = (hex: string, t = 0.16, ground = '#141414'): string => {
+  const rgb = (h: string) => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16))
+  const a = rgb(isHex(hex) ? hex : '#888888')
+  const b = rgb(ground)
+  return '#' + a.map((v, i) => Math.round(b[i]! + (v - b[i]!) * t).toString(16).padStart(2, '0')).join('')
+}
+
 export const SECTIONS: { id: string; title: string }[] = [
   { id: 'usage', title: 'Usage' },
   { id: 'agents', title: 'Agents' },

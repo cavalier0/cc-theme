@@ -8,8 +8,9 @@ A Claude Code mod for the desktop and mobile apps: one calm dark theme, tinted b
 - **Cockpit pane.** Opens in every session as a small widget and expands when subagents start (`/cockpit` opens it, `/cockpit settings` jumps to settings). Reorder its sections in Settings.
   - **Usage:** 5-hour and weekly limits with reset countdowns and a pace forecast ("at this pace: full in 1h20, before it resets"), context fill, and the session's estimated cost at API prices, in pounds (≈£, converted from dollars at a fixed 0.79).
   - **Agents:** each subagent's task, what it is doing right now, steps done, model, elapsed time, tokens and cost.
-  - **Background:** commands and watchers left running in the background, how long they've run, and a Stop button.
-- **Band above the prompt.** One line in every session: 5-hour / weekly / context usage, the session's ≈£ spend, and a Cockpit button that opens or closes the pane. "Toggle cockpit" is in the right-click menu too. Switch the band off in Settings.
+  - **Background:** commands and watchers left running in the background, each as a tile with its latest output line (what it is doing now), how long it has run, and a Stop button. When one finishes or fails on its own you get a desktop notification. The app's sidebar dot only means "a turn is running", so it stays dark while background work runs; the band and the notification cover that gap.
+  - Usage rows and background tasks are tiles like the agents', lit amber or red under pressure, in the small widget too; each section's body lines up under its heading.
+- **Band above the prompt.** One line of tinted pills in every session: 5-hour / weekly / context usage (amber at 75%, red at 90%), the session's ≈£ spend, a "● 1 bg · 3m" pill while background commands run, and a Cockpit button that opens or closes the pane. "Toggle cockpit" is in the right-click menu too. Switch the band off in Settings.
 - **No session list.** The app's own sidebar shows which sessions are working or waiting on you, and archiving there sticks; the cockpit no longer duplicates it.
 - **Transcript cards.** Shell output as a folded terminal card; markdown tables in replies as cards.
 - **Extras, each switchable in Settings:** a slow drifting backdrop tinted by environment, and soft sound cues (desktop app, once the speaker in the title bar is on; needs Claude Code 2.1.330 or later).

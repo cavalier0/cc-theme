@@ -18,6 +18,10 @@ export type BgTask = {
   deadline?: number
   status: 'running' | 'done' | 'failed' | 'stopped'
   endedAt?: number
+  /** Where the command writes its output, when known. */
+  outPath?: string
+  /** The latest line of that output: what it is doing now. */
+  lastLine?: string
 }
 
 export type Prefs = {

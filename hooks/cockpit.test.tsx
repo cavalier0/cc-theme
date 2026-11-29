@@ -1,4 +1,4 @@
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 import { segmentsOf } from './cards'
@@ -18,9 +18,10 @@ const NOW = Date.UTC(2029, 11, 31, 20)
 
 const engine = (
   on: On,
-  opts: { remote?: boolean; cwd?: string; repoRoot?: string | null; files?: Record<string, string>; firstPrompt?: string; env?: Record<string, string>; tools?: Record<string, unknown>; git?: string } = {},
+  opts: { remote?: boolean; cwd?: string; repoRoot?: string | null; files?: Record<string, string>; firstPrompt?: string; env?: Record<string, string>; tools?: Record<string, unknown>; git?: string; realClock?: boolean } = {},
 ) => {
-  const k = (p: string) => p.replace(/\\/g, '/')
+  // The engine resolves a Windows path against the working directory on other systems: keep the drive-rooted tail.
+  const k = (p: string) => p.replace(/\\/g, '/').replace(/^.*?(?=[A-Za-z]:\/)/, '')
   on('session.messages', () => ({
     value: opts.firstPrompt ? [{ role: 'user', text: '<system-reminder>x</system-reminder>', toolUses: [] }, { role: 'user', text: opts.firstPrompt, toolUses: [] }] : [],
   }))
@@ -45,7 +46,7 @@ const engine = (
     if (!files.has(k(e.path))) throw new Error('missing')
     return { value: { kind: 'file', size: 1, mtimeMs: 1, isLink: false } as never }
   })
-  on('clock.sleep', () => ({ value: undefined }))
+  if (!opts.realClock) on('clock.sleep', () => ({ value: undefined }))
   on('session.id', () => ({ value: 'me-session' }))
   const themes: unknown[] = []
   const opened: { id: string }[] = []
@@ -61,8 +62,10 @@ const engine = (
     logs.push(JSON.stringify(e))
     return { value: undefined }
   })
-  on('clock.now', () => ({ value: NOW }))
-  on('clock.every', () => ({ value: undefined }))
+  if (!opts.realClock) {
+    on('clock.now', () => ({ value: NOW }))
+    on('clock.every', () => ({ value: undefined }))
+  }
   on('env.get', (_, e) => ({
     value: opts.env?.[e.name] ?? (e.name === 'USERPROFILE' ? 'C:\\Users\\me' : e.name === 'CLAUDE_CODE_REMOTE' && opts.remote ? 'true' : undefined),
   }))
@@ -214,7 +217,8 @@ test('the band shows usage and spend in pounds, and its button toggles the cockp
   })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   const band = await $.ui.mount({ plugin: 'cavalier0-theme', surface: 'desktop', component: 'AbovePrompt', props: { hasSurvey: false } as never })
-  expect(await band.find({ type: 'Text', text: '5h 42%' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: '5h' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: '42%' })).toBeDefined()
   // $1.50 at the fixed rate.
   expect(await band.find({ type: 'Text', text: '≈£1.19' })).toBeDefined()
   expect(await band.find({ type: 'Text', text: /waiting on you/ })).toBeUndefined()
@@ -264,6 +268,40 @@ test('a command left running in the background is listed, and can be stopped', a
   expect(called.some(c => c.tool === 'TaskStop' && (c.input as { task_id?: string }).task_id === 'bg1')).toBe(true)
   expect(await dock.find({ type: 'Text', text: /command · stopped/ })).toBeDefined()
   await dock.unmount()
+})
+
+test('a running command shows its latest output line, the band counts it, and its end is notified', async ($, on) => {
+  const out = '/tmp/s/tasks/bg2.output'
+  const clock = mock.clock(on, { now: NOW })
+  engine(on, {
+    realClock: true,
+    tools: { Bash: { stdout: '', stderr: '', backgroundTaskId: 'bg2', backgroundOutputPath: out } },
+    files: { [out]: 'compiling…\n\x1b[32m  ✓ 41 of 60 tests passed\x1b[0m\n' },
+  })
+  const notes: string[] = []
+  on('ui.notify', (_, e) => {
+    notes.push(e.text)
+    return { value: { isSent: true, channel: 'desktop' } as never }
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: 'npm test', description: 'Run tests', run_in_background: true } as never)
+  await clock.advance(2000)
+  const dock = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await dock.find({ type: 'Text', text: '✓ 41 of 60 tests passed' })).toBeDefined()
+  await dock.unmount()
+  const band = await $.ui.mount({ plugin: 'cavalier0-theme', surface: 'desktop', component: 'AbovePrompt', props: { hasSurvey: false } as never })
+  expect(await band.find({ type: 'Text', text: /^1 bg · / })).toBeDefined()
+  await band.unmount()
+  // The engine's task notice arrives as a message; the heartbeat settles it.
+  const msg = await $.ui.mount({
+    plugin: 'cavalier0-theme',
+    surface: 'desktop',
+    component: 'UserMessage',
+    props: { text: '', origin: { kind: 'task-notification' }, task: { id: 'bg2', status: 'completed' } } as never,
+  })
+  await msg.unmount()
+  await clock.advance(3000)
+  expect(notes.some(n => /Finished after .*: Run tests/.test(n))).toBe(true)
 })
 
 test('a watcher is listed until its deadline', async ($, on) => {

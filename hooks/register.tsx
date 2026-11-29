@@ -2,7 +2,7 @@ import { atom, memberOf, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderChildren } from 'claude-code'
 
 import type { AgentRun, BgTask, EnvInfo, EnvKind, Prefs, UsageSnap } from '../types'
-import { DEFAULT_COLORS, ENV_LABEL, PRESETS, SCENE, SECTIONS, defaultPrefs, isHex, lookFor, sceneSvg } from './look'
+import { DEFAULT_COLORS, ENV_LABEL, PRESETS, SCENE, SECTIONS, defaultPrefs, isHex, lookFor, sceneSvg, tint } from './look'
 import { SHELLS, replyWithTables, segmentsOf, shellCard, shellOutOf } from './cards'
 import { prefsStamp, readPrefs, readSamples, writePrefs, writeSamples } from './shared'
 import { addSample, dur, gbp, tokens, windowsOf } from './usage'
@@ -10,6 +10,8 @@ import { addSample, dur, gbp, tokens, windowsOf } from './usage'
 type $ = EngineInterface
 
 const PANE = 'cockpit'
+/** Cells a section's body sits in from its heading: the width of "▾ ", so it lines up with the title. */
+const INDENT = 2
 const TITLE = 'Cockpit'
 const STEP_TOOL = 'mcp__cavalier0-theme__step'
 const STEP_BRIEF =
@@ -154,7 +156,62 @@ async function settleTasks($: $) {
     if ((t.deadline && at > t.deadline + 60_000) || at - t.startedAt > TASK_MAX_MS) return { ...t, status: 'done' as const, endedAt: at }
     return t
   })
-  if (JSON.stringify(next) !== JSON.stringify(list)) await update($, tasksA, () => next)
+  if (JSON.stringify(next) === JSON.stringify(list)) return
+  await update($, tasksA, () => next)
+  // Tell the person when one finishes on its own; one they stopped needs no news.
+  for (const t of next) {
+    const was = list.find(o => o.id === t.id)
+    if (was?.status !== 'running' || (t.status !== 'done' && t.status !== 'failed')) continue
+    const took = dur(((t.endedAt ?? at) - t.startedAt) / 60_000)
+    const text = `${t.status === 'failed' ? '✕ Failed' : '✓ Finished'} after ${took}: ${t.label}`
+    void $.ui.notify(text, { title: 'Background task', key: `bg-${t.id}` }).then(
+      r => (r.isSent ? undefined : $.ui.toast(text)),
+      () => $.ui.toast(text),
+    )
+  }
+}
+
+const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g
+
+/** The last line a command wrote, cleaned for one row. */
+const lastLineOf = (text: string): string | undefined => {
+  const lines = text.replace(ANSI, '').split(/\r?\n|\r/).map(l => l.trim()).filter(Boolean)
+  const last = lines[lines.length - 1]
+  return last ? clip(last, 140) : undefined
+}
+
+/** Reads the tail of each running command's output, so the cockpit can say what it is doing. */
+async function tailTasks($: $) {
+  const list = await read($, tasksA)
+  const live = list.filter(t => t.status === 'running' && t.outPath)
+  if (!live.length) return
+  const lines = new Map<string, string>()
+  for (const t of live) {
+    try {
+      const { size } = await $.fs.stat(t.outPath!)
+      if (!size) continue
+      const offset = Math.max(0, size - 4096)
+      const text = (await $.fs.read(t.outPath!, { offset, length: size - offset })) as string
+      const line = lastLineOf(text)
+      if (line && line !== t.lastLine) lines.set(t.id, line)
+    } catch {
+      // Not written yet, or gone: try again on the next beat.
+    }
+  }
+  if (lines.size) await update($, tasksA, l => l.map(t => (lines.has(t.id) ? { ...t, lastLine: lines.get(t.id) } : t)))
+}
+
+/** Where a background command's output lands: what the result says, else beside the scratchpad. */
+async function outPathOf($: $, id: string, out: Record<string, unknown>): Promise<string | undefined> {
+  const said = str(out.backgroundOutputPath) ?? str(out.outputFile)
+  if (said) return said
+  const named = JSON.stringify(out).match(/([^"\s]*[\\/]tasks[\\/][^"\s\\/]+\.output)/)
+  if (named?.[1]) return named[1].replace(/\\\\/g, '\\')
+  const pad = (await $.session.info().catch(() => undefined))?.scratchpadDir
+  if (!pad) return undefined
+  const sep = pad.includes('\\') ? '\\' : '/'
+  const parent = pad.replace(/[\\/]+$/, '').split(/[\\/]/).slice(0, -1).join(sep)
+  return `${parent}${sep}tasks${sep}${id}.output`
 }
 
 async function stopTask($: $, id: string) {
@@ -176,12 +233,14 @@ async function recordBackground($: $, tool: string, input: Record<string, unknow
   if (!id) return
   const at = await $.clock.now()
   const timeout = typeof out.timeoutMs === 'number' && out.timeoutMs > 0 ? out.timeoutMs : undefined
+  const outPath = isMonitor ? undefined : await outPathOf($, id, out).catch(() => undefined)
   const task: BgTask = {
     id,
     kind: isMonitor ? 'monitor' : 'shell',
     label: clip(str(input.description) ?? str(input.command) ?? tool, 80),
     startedAt: at,
     ...(timeout ? { deadline: at + timeout } : {}),
+    ...(outPath ? { outPath } : {}),
     status: 'running',
   }
   await update($, tasksA, list => [...list.filter(t => t.id !== id), task].slice(-30))
@@ -310,6 +369,7 @@ export const register: Register = on => {
           await update($, envA, en => (en && en.branch !== branch ? { ...en, branch } : en))
         }
         if (ticks % 3 === 0) await settleTasks($).catch(() => undefined)
+        if (ticks % 2 === 0) await tailTasks($).catch(() => undefined)
         if (ticks % 5 === 0) {
           await followPrefs($).catch(() => undefined)
           await update($, nowA, () => t)
@@ -463,17 +523,36 @@ export const register: Register = on => {
     if (e.props.hasSurvey || !prefs.band) return next(e)
     const { Box, Button, Text } = $.ui.resolve(e)
     const usage = await read($, usageA)
+    const accent = await accentOf($)
+    const tasks = await read($, tasksA)
+    const now = (await read($, nowA)) || Date.now()
     const tone = (pct: number | undefined) => (pct === undefined ? undefined : pct >= 90 ? 'error' : pct >= 75 ? 'warning' : undefined)
     const pct = (w: UsageSnap['fiveHour']) => (w ? `${Math.round(w.percent)}%` : '–')
+    // A pill: a tinted chip, the label in the environment's colour, the value plain unless under pressure.
+    const pill = (key: string, label: string, value: string, p?: number) => {
+      const warn = tone(p)
+      return (
+        <Box key={key} flexDirection="row" gap={1} paddingX={1} backgroundColor={warn ? tint(warn === 'error' ? '#e5534b' : '#d9a04a', 0.22) : tint(accent)}>
+          <Text color={warn ?? accent} bold>{label}</Text>
+          <Text color={warn}>{value}</Text>
+        </Box>
+      )
+    }
+    const live = tasks.filter(t => t.status === 'running')
+    const oldest = live.reduce((m, t) => Math.min(m, t.startedAt), Infinity)
     return (
       <Box flexDirection="row" gap={1} alignItems="center">
-        <Box flexDirection="row" gap={1} flexGrow={1} flexShrink={1} alignItems="center">
-          <Text dimColor={!tone(usage?.fiveHour?.percent)} color={tone(usage?.fiveHour?.percent)}>{`5h ${pct(usage?.fiveHour)}`}</Text>
-          <Text dimColor={!tone(usage?.week?.percent)} color={tone(usage?.week?.percent)}>{`wk ${pct(usage?.week)}`}</Text>
-          {usage?.contextPercent !== undefined ? (
-            <Text dimColor={!tone(usage.contextPercent)} color={tone(usage.contextPercent)}>{`ctx ${Math.round(usage.contextPercent)}%`}</Text>
+        <Box flexDirection="row" gap={1} flexGrow={1} flexShrink={1} alignItems="center" flexWrap="wrap">
+          {pill('5h', '5h', pct(usage?.fiveHour), usage?.fiveHour?.percent)}
+          {pill('wk', 'wk', pct(usage?.week), usage?.week?.percent)}
+          {usage?.contextPercent !== undefined ? pill('ctx', 'ctx', `${Math.round(usage.contextPercent)}%`, usage.contextPercent) : null}
+          {usage?.costUsd !== undefined ? pill('cost', 'spend', gbp(usage.costUsd)) : null}
+          {live.length ? (
+            <Box key="bg" flexDirection="row" gap={1} paddingX={1} backgroundColor={tint(accent, 0.3)}>
+              <Text color={accent}>●</Text>
+              <Text>{`${live.length} bg · ${dur((now - oldest) / 60_000)}`}</Text>
+            </Box>
           ) : null}
-          {usage?.costUsd !== undefined ? <Text dimColor>{gbp(usage.costUsd)}</Text> : null}
         </Box>
         <Button key="cockpit-toggle" label="Cockpit" onPress={() => void toggleCockpit($)} />
       </Box>
@@ -521,11 +600,20 @@ export const register: Register = on => {
       </Box>
     )
 
+    // A tile, as the agents have: a rounded border, lit when it needs a look.
+    const tileProps = (lit?: string) => ({
+      flexDirection: 'column' as const,
+      borderStyle: 'round',
+      borderColor: lit,
+      borderDimColor: lit === undefined,
+      paddingX: 1,
+    })
     const windowRow = (key: string, label: string, w: UsageSnap['fiveHour']) => {
       if (!w) return <Text key={key} dimColor>{label}: no reading yet</Text>
       const beatsReset = w.fullInMin !== undefined && (w.resetInMin === undefined || w.fullInMin < w.resetInMin)
+      const warn = w.percent >= 75 ? level(w.percent) : beatsReset ? 'warning' : undefined
       return (
-        <Box key={key} flexDirection="column">
+        <Box key={key} {...tileProps(warn)}>
           <Progress label={label} value={w.percent} max={100} valueText={`${Math.round(w.percent)}% · resets ${dur(w.resetInMin)}`} color={level(w.percent)} />
           {!isWidget && (
             <Text size="footnote" color={beatsReset ? 'warning' : undefined} dimColor={!beatsReset}>
@@ -541,7 +629,7 @@ export const register: Register = on => {
     }
 
     const ctxPct = usage?.contextPercent ?? (usage?.contextTokens && usage.contextWindow ? (100 * usage.contextTokens) / usage.contextWindow : undefined)
-    const contextRow = (
+    const contextBar = (
       <Progress
         key="ctx"
         label="Context"
@@ -550,6 +638,12 @@ export const register: Register = on => {
         valueText={ctxPct === undefined ? '–' : `${Math.round(ctxPct)}% · ${tokens(usage?.contextTokens ?? 0)}/${tokens(usage?.contextWindow ?? 0)}`}
         color={level(ctxPct)}
       />
+    )
+    const contextRow = (
+      <Box key="ctx-tile" {...tileProps(ctxPct !== undefined && ctxPct >= 75 ? level(ctxPct) : undefined)}>
+        {contextBar}
+        {!isWidget && usage?.costUsd !== undefined && <Text dimColor size="footnote">{`This session ${gbp(usage.costUsd)} at API prices`}</Text>}
+      </Box>
     )
 
     const running = agents.filter(a => a.status === 'running')
@@ -561,7 +655,11 @@ export const register: Register = on => {
           {windowRow('5h', '5h', usage?.fiveHour)}
           {windowRow('wk', 'Week', usage?.week)}
           {contextRow}
-          {running.length > 0 && <Text color={accent}>{`${running.length} agent${running.length > 1 ? 's' : ''} working`}</Text>}
+          {running.length > 0 && (
+            <Box key="w-agents" {...tileProps(accent)}>
+              <Text color={accent}>{`● ${running.length} agent${running.length > 1 ? 's' : ''} working`}</Text>
+            </Box>
+          )}
         </Box>
       )
     }
@@ -715,13 +813,24 @@ export const register: Register = on => {
       const took = dur(((t.endedAt ?? now) - t.startedAt) / 60_000)
       const mark = isLive ? '●' : t.status === 'done' ? '✓' : t.status === 'failed' ? '✕' : '■'
       const markColor = isLive ? accent : t.status === 'done' ? 'success' : t.status === 'failed' ? 'error' : undefined
+      const room = Math.max(12, (e.props.bodyColumns ?? 40) - 16)
       return (
-        <Box key={`t-${t.id}`} flexDirection="row" gap={1} width="100%">
+        <Box
+          key={`t-${t.id}`}
+          flexDirection="row"
+          gap={1}
+          borderStyle="round"
+          borderColor={isLive ? accent : t.status === 'failed' ? 'error' : undefined}
+          borderDimColor={!isLive && t.status !== 'failed'}
+          paddingX={1}
+        >
           <Box flexShrink={0}>
             <Text color={markColor} dimColor={!isLive && t.status === 'stopped'}>{mark}</Text>
           </Box>
           <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">
-            <Text dimColor={!isLive} wrap="truncate-end">{clip(t.label, Math.max(12, (e.props.bodyColumns ?? 40) - 12))}</Text>
+            <Text bold={isLive} dimColor={!isLive} wrap="truncate-end">{clip(t.label, room)}</Text>
+            {isLive && t.lastLine ? <Text color={accent} wrap="truncate-end">{clip(t.lastLine, room)}</Text> : null}
+            {isLive && !t.lastLine && t.kind === 'shell' ? <Text dimColor wrap="truncate-end">No output yet</Text> : null}
             <Text size="footnote" dimColor>{`${t.kind === 'monitor' ? 'watcher' : 'command'} · ${isLive ? 'running' : t.status} · ${took}`}</Text>
           </Box>
           {isLive ? (
@@ -748,11 +857,10 @@ export const register: Register = on => {
         <Box key="b-usage" flexDirection="column" gap={1}>
           {header('usage', 'Usage', usage?.model)}
           {!isFolded('usage') && (
-            <Box flexDirection="column" gap={1}>
+            <Box flexDirection="column" gap={1} paddingLeft={INDENT}>
               {windowRow('5h', '5-hour', usage?.fiveHour)}
               {windowRow('wk', 'Weekly', usage?.week)}
               {contextRow}
-              {usage?.costUsd !== undefined && <Text dimColor size="footnote">{`This session ${gbp(usage.costUsd)} at API prices`}</Text>}
             </Box>
           )}
         </Box>
@@ -761,7 +869,7 @@ export const register: Register = on => {
         <Box key="b-agents" flexDirection="column" gap={1}>
           {header('agents', 'Agents', agentsSummary)}
           {!isFolded('agents') && (
-            <Box flexDirection="column" gap={1}>
+            <Box flexDirection="column" gap={1} paddingLeft={INDENT}>
               {agents.length === 0 && <Text dimColor size="footnote">Subagents show up here with what they're doing.</Text>}
               {running.map(agentCard)}
               {finished.map(agentCard)}
@@ -773,7 +881,7 @@ export const register: Register = on => {
         <Box key="b-tasks" flexDirection="column" gap={1}>
           {header('tasks', 'Background', liveTasks.length ? `${liveTasks.length} running` : 'none')}
           {!isFolded('tasks') && (
-            <Box flexDirection="column" gap={1}>
+            <Box flexDirection="column" gap={1} paddingLeft={INDENT}>
               {tasks.length === 0 && <Text dimColor size="footnote">Commands and watchers left running in the background show up here.</Text>}
               {liveTasks.map(taskRow)}
               {pastTasks.map(taskRow)}
