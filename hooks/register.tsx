@@ -4,6 +4,7 @@ import type { EngineInterface, Register, RenderChildren } from 'claude-code'
 import type { AgentRun, BgTask, EnvInfo, EnvKind, Prefs, UsageSnap } from '../types'
 import { DEFAULT_COLORS, ENV_LABEL, PRESETS, SCENE, SECTIONS, defaultPrefs, isHex, lookFor, sceneSvg, tint } from './look'
 import { SHELLS, replyWithTables, segmentsOf, shellCard, shellOutOf } from './cards'
+import { repoModes } from './modes'
 import { prefsStamp, readPrefs, readSamples, writePrefs, writeSamples } from './shared'
 import { addSample, dur, gbp, tokens, windowsOf } from './usage'
 
@@ -133,6 +134,16 @@ const refreshUsage = async ($: $, given?: Awaited<ReturnType<$['session']['usage
 // ---------------------------------------------------------------- background tasks
 
 /** The branch checked out in the session's folder, or undefined outside a repository. */
+/** Re-reads the clone's workflow modes; a change redraws the band and the cockpit header. */
+async function refreshModes($: $) {
+  const modes = await repoModes($, await $.clock.now())
+  await update($, envA, en => (!en || JSON.stringify(en.modes ?? []) === JSON.stringify(modes) ? en : { ...en, modes }))
+}
+
+/** A mode's colour: AFK in amber, NUMEN in magenta, anything else amber. */
+const MODE_COLOR: Record<string, string> = { AFK: '#d9a04a', NUMEN: '#e879f9' }
+const modeColor = (m: string) => MODE_COLOR[m] ?? '#d9a04a'
+
 async function branchOf($: $): Promise<string | undefined> {
   const cwd = await $.session.cwd()
   const r = await $.process.run(['git', '-C', cwd, 'rev-parse', '--abbrev-ref', 'HEAD']).catch(() => undefined)
@@ -387,6 +398,7 @@ export const register: Register = on => {
     await update($, envA, () => env)
     const branch = await branchOf($).catch(() => undefined)
     if (branch) await update($, envA, en => (en ? { ...en, branch } : en))
+    await refreshModes($).catch(() => undefined)
     await update($, prefsA, () => prefs)
     await applyLook($)
 
@@ -425,6 +437,7 @@ export const register: Register = on => {
           const branch = await branchOf($).catch(() => undefined)
           await update($, envA, en => (en && en.branch !== branch ? { ...en, branch } : en))
         }
+        if (ticks % 2 === 0) await refreshModes($).catch(() => undefined)
         if (ticks % 3 === 0) await settleTasks($).catch(() => undefined)
         if (ticks % 2 === 0) await tailTasks($).catch(() => undefined)
         if (ticks % 5 === 0) {
@@ -605,9 +618,15 @@ export const register: Register = on => {
     }
     const live = tasks.filter(t => t.status === 'running')
     const oldest = live.reduce((m, t) => Math.min(m, t.startedAt), Infinity)
+    const modes = (await read($, envA))?.modes ?? []
     return (
       <Box flexDirection="row" gap={1} alignItems="center">
         <Box flexDirection="row" gap={1} flexGrow={1} flexShrink={1} alignItems="center" flexWrap="wrap">
+          {modes.map(m => (
+            <Box key={`mode-${m}`} flexDirection="row" paddingX={1} backgroundColor={tint(modeColor(m), 0.3)}>
+              <Text color={modeColor(m)} bold>{m}</Text>
+            </Box>
+          ))}
           {pill('5h', '5h', pct(usage?.fiveHour), usage?.fiveHour?.percent)}
           {pill('wk', 'wk', pct(usage?.week), usage?.week?.percent)}
           {usage?.contextPercent !== undefined ? pill('ctx', 'ctx', `${Math.round(usage.contextPercent)}%`, usage.contextPercent) : null}
@@ -661,6 +680,11 @@ export const register: Register = on => {
         <Text backgroundColor={accent} color="#101010" bold>
           {` ${ENV_LABEL[kind]} `}
         </Text>
+        {(env?.modes ?? []).map(m => (
+          <Text key={`hm-${m}`} backgroundColor={modeColor(m)} color="#101010" bold>
+            {` ${m} `}
+          </Text>
+        ))}
         {env?.detail ? <Text dimColor wrap="truncate">{env.branch ? `${env.detail} · ${env.branch}` : env.detail}</Text> : null}
       </Box>
     )

@@ -6,6 +6,8 @@ export type EnvInfo = {
   detail: string
   /** The git branch checked out, when the folder is a repository. */
   branch?: string
+  /** The clone's workflow modes that are on (AFK, NUMEN), read from git's common directory. */
+  modes?: string[]
 }
 
 /** A command or watcher left running in the background. */

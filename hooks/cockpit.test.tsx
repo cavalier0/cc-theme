@@ -18,7 +18,7 @@ const NOW = Date.UTC(2029, 11, 31, 20)
 
 const engine = (
   on: On,
-  opts: { remote?: boolean; cwd?: string; repoRoot?: string | null; files?: Record<string, string>; firstPrompt?: string; env?: Record<string, string>; tools?: Record<string, unknown>; git?: string; realClock?: boolean } = {},
+  opts: { remote?: boolean; cwd?: string; repoRoot?: string | null; files?: Record<string, string>; firstPrompt?: string; env?: Record<string, string>; tools?: Record<string, unknown>; git?: string; realClock?: boolean; run?: (argv: string[]) => string | undefined } = {},
 ) => {
   // The engine resolves a Windows path against the working directory on other systems: keep the drive-rooted tail.
   const k = (p: string) => p.replace(/\\/g, '/').replace(/^.*?(?=[A-Za-z]:\/)/, '')
@@ -107,6 +107,8 @@ const engine = (
   const runs: string[][] = []
   on('process.run', (_, e) => {
     runs.push([...e.argv])
+    const out = opts.run?.([...e.argv])
+    if (out !== undefined) return { value: { exitCode: 0, stdout: `${out}\n`, stderr: '' } as never }
     return { value: { exitCode: opts.git && e.argv[0] === 'git' ? 0 : 1, stdout: opts.git ?? '', stderr: '' } as never }
   })
   return { themes, opened, logs, files, panes, called, runs }
@@ -373,5 +375,48 @@ test('the cockpit has no session list or plan, and shows spend in pounds', async
   expect(await dock.find({ type: 'Text', text: /Sessions/ })).toBeUndefined()
   expect(await dock.find({ type: 'Text', text: 'Fix the bug' })).toBeUndefined()
   expect(await dock.find({ type: 'Text', text: 'This session ≈£1.19 at API prices' })).toBeDefined()
+  await dock.unmount()
+})
+
+// ---- repo modes (AFK, NUMEN): files in git's common directory, named by the pipeline's prefix
+const GIT_COMMON = 'C:/code/app/.git'
+const modeEngine = (on: On, files: Record<string, string>) =>
+  engine(on, {
+    files: { 'C:/code/app/.pipeline/config.yml': 'name: x\nprefix: harness   # P3\n', ...files },
+    run: argv =>
+      argv.includes('--git-common-dir') ? GIT_COMMON : argv.includes('--show-toplevel') ? 'C:/code/app' : argv.includes('--abbrev-ref') ? 'main' : undefined,
+  })
+
+test('AFK shows in the header and on the band while the unattended file is on', async ($, on) => {
+  modeEngine(on, { [`${GIT_COMMON}/harness-unattended`]: '{"start": "2029-12-31T07:00:00", "until": null}' })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const dock = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await dock.find({ type: 'Text', text: ' AFK ' })).toBeDefined()
+  await dock.unmount()
+  const band = await $.ui.mount({ plugin: 'cavalier0-theme', surface: 'desktop', component: 'AbovePrompt', props: { hasSurvey: false } as never })
+  expect(await band.find({ type: 'Text', text: 'AFK' })).toBeDefined()
+  await band.unmount()
+})
+
+test('no chip once the mode has ended, by its end time or its .ended record', async ($, on) => {
+  modeEngine(on, {
+    [`${GIT_COMMON}/harness-unattended`]: '{"start": "2029-12-01T07:00:00", "until": "2029-12-02T07:00:00"}',
+    [`${GIT_COMMON}/harness-unattended.ended`]: '{"start": "x", "end": "y", "reason": "time"}',
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const dock = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await dock.find({ type: 'Text', text: ' AFK ' })).toBeUndefined()
+  await dock.unmount()
+})
+
+test("another prefix's mode file is not this repo's; NUMEN shows from its own file", async ($, on) => {
+  modeEngine(on, {
+    [`${GIT_COMMON}/aethon-unattended`]: '{"start": "2029-12-31T07:00:00", "until": null}',
+    [`${GIT_COMMON}/harness-numen.json`]: '{"start": "2029-12-31T07:00:00", "until": "2030-01-05T07:00:00"}',
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const dock = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await dock.find({ type: 'Text', text: ' AFK ' })).toBeUndefined()
+  expect(await dock.find({ type: 'Text', text: ' NUMEN ' })).toBeDefined()
   await dock.unmount()
 })
