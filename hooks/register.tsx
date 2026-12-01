@@ -382,8 +382,14 @@ async function toggleCockpit($: $) {
   else await $.ui.open({ id: PANE, title: TITLE })
 }
 
-const expand = async ($: $) => {
-  await $.ui.open({ id: PANE, title: TITLE }).catch(() => undefined)
+/** Opens the cockpit full size; resolves why not when the app leaves it undrawn. */
+const expand = async ($: $): Promise<string | undefined> => {
+  try {
+    const opened = await $.ui.open({ id: PANE, title: TITLE })
+    return opened.isPlaced ? undefined : opened.reason
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err)
+  }
 }
 
 // ---------------------------------------------------------------- register
@@ -459,7 +465,8 @@ export const register: Register = on => {
   on('command.run', { command: 'cockpit' }, async ($, e) => {
     const wantsSettings = (e.args ?? '').trim().startsWith('settings')
     await update($, viewA, () => (wantsSettings ? 'settings' : 'main'))
-    await expand($)
+    const why = await expand($)
+    if (why !== undefined) return { text: `Cockpit is open but the app isn't drawing it: ${why}` }
     return { text: wantsSettings ? 'Cockpit settings opened.' : 'Cockpit opened.' }
   })
 
