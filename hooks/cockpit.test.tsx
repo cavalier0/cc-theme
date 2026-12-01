@@ -18,7 +18,7 @@ const NOW = Date.UTC(2029, 11, 31, 20)
 
 const engine = (
   on: On,
-  opts: { remote?: boolean; cwd?: string; repoRoot?: string | null; files?: Record<string, string>; firstPrompt?: string; env?: Record<string, string>; tools?: Record<string, unknown>; git?: string; realClock?: boolean; run?: (argv: string[]) => string | undefined } = {},
+  opts: { remote?: boolean; cwd?: string; repoRoot?: string | null; files?: Record<string, string>; firstPrompt?: string; env?: Record<string, string>; tools?: Record<string, unknown>; git?: string; realClock?: boolean; unplaced?: string; run?: (argv: string[]) => string | undefined } = {},
 ) => {
   // The engine resolves a Windows path against the working directory on other systems: keep the drive-rooted tail.
   const k = (p: string) => p.replace(/\\/g, '/').replace(/^.*?(?=[A-Za-z]:\/)/, '')
@@ -95,7 +95,7 @@ const engine = (
   on('ui.open', (_, e) => {
     opened.push(e)
     if (!panes.includes(e.id)) panes.push(e.id)
-    return { value: { isPlaced: true } }
+    return { value: opts.unplaced ? { isPlaced: false as const, reason: opts.unplaced } : { isPlaced: true as const } }
   })
   on('agent.list', () => ({ value: [] }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -419,4 +419,17 @@ test("another prefix's mode file is not this repo's; NUMEN shows from its own fi
   expect(await dock.find({ type: 'Text', text: ' AFK ' })).toBeUndefined()
   expect(await dock.find({ type: 'Text', text: ' NUMEN ' })).toBeDefined()
   await dock.unmount()
+})
+
+test("/cockpit says why when the app leaves the pane undrawn", async ($, on) => {
+  engine(on, { unplaced: 'the attached surfaces place no panes' })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const undrawn = await $.command.run({ command: 'cockpit' })
+  expect(JSON.stringify(undrawn)).toContain("isn't drawing it: the attached surfaces place no panes")
+})
+
+test('/cockpit confirms when the pane is drawn', async ($, on) => {
+  engine(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  expect(JSON.stringify(await $.command.run({ command: 'cockpit' }))).toContain('Cockpit opened.')
 })
