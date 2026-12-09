@@ -18,7 +18,7 @@ const NOW = Date.UTC(2029, 11, 31, 20)
 
 const engine = (
   on: On,
-  opts: { remote?: boolean; cwd?: string; repoRoot?: string | null; files?: Record<string, string>; firstPrompt?: string; env?: Record<string, string>; tools?: Record<string, unknown>; git?: string; realClock?: boolean; unplaced?: string; run?: (argv: string[]) => string | undefined } = {},
+  opts: { remote?: boolean; cwd?: string; repoRoot?: string | null; files?: Record<string, string>; firstPrompt?: string; env?: Record<string, string>; tools?: Record<string, unknown>; compact?: number; git?: string; realClock?: boolean; unplaced?: string; run?: (argv: string[]) => string | undefined } = {},
 ) => {
   // The engine resolves a Windows path against the working directory on other systems: keep the drive-rooted tail.
   const k = (p: string) => p.replace(/\\/g, '/').replace(/^.*?(?=[A-Za-z]:\/)/, '')
@@ -75,10 +75,15 @@ const engine = (
     value: opts.repoRoot === null ? null : { root: opts.repoRoot ?? 'C:/code/app', remote: null, internal: false, name: null },
   }))
   on('session.model', () => ({ value: 'claude-opus-5-5' }))
-  on('session.usage', () => ({
+  on('session.usage', (_, e) => ({
     value: {
       startedAt: 0,
-      context: { tokens: 50_000, window: 200_000, percent: 25 },
+      context: {
+        tokens: 50_000,
+        window: 200_000,
+        percent: 25,
+        ...(opts.compact && (e as { breakdown?: string }).breakdown ? { breakdown: { rawMaxTokens: opts.compact } } : {}),
+      },
       rateLimits: [
         { kind: 'five_hour', percentUsed: 42, resetsAt: RESET },
         { kind: 'seven_day', percentUsed: 18, resetsAt: RESET },
@@ -432,4 +437,12 @@ test('/cockpit confirms when the pane is drawn', async ($, on) => {
   engine(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   expect(JSON.stringify(await $.command.run({ command: 'cockpit' }))).toContain('Cockpit opened.')
+})
+
+test('context is measured against the compaction window when a session sets a smaller one', async ($, on) => {
+  engine(on, { compact: 100_000 })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const dock = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await dock.find({ type: 'Text', text: /50% · .*\/100k/ })).toBeDefined()
+  await dock.unmount()
 })

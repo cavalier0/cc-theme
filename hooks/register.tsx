@@ -120,11 +120,15 @@ const refreshUsage = async ($: $, given?: Awaited<ReturnType<$['session']['usage
     }
   }
   const model = await $.session.model().catch(() => undefined)
+  // `context.window` is the model's own limit. The per-session context setting lowers the
+  // compaction window, which only the breakdown reports (free: 'summary' estimates locally).
+  const compact = (await $.session.usage({ breakdown: 'summary' }).catch(() => undefined))?.context.breakdown?.rawMaxTokens
+  const window = compact && compact > 0 ? Math.min(compact, u.context.window || compact) : u.context.window
   const snap: UsageSnap = {
     ...windowsOf(u.rateLimits, samples, at),
     contextTokens: u.context.tokens,
-    contextWindow: u.context.window,
-    contextPercent: u.context.percent,
+    contextWindow: window,
+    contextPercent: u.context.tokens !== undefined && window ? Math.min(100, (100 * u.context.tokens) / window) : u.context.percent,
     costUsd: u.cost?.usd,
     model,
   }
