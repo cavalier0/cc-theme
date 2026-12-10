@@ -28,7 +28,8 @@ export const PRESETS: { label: string; hex: string }[] = [
 export const ENV_LABEL: Record<EnvKind, string> = { local: 'LOCAL', cloud: 'CLOUD', worktree: 'WORKTREE' }
 
 /** `hex` blended into the dark ground at `t` (0..1): an opaque tint every surface can paint. */
-export const tint = (hex: string, t = 0.16, ground = '#141414'): string => {
+let ground0 = '#141414'
+export const tint = (hex: string, t = 0.16, ground = ground0): string => {
   const rgb = (h: string) => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16))
   const a = rgb(isHex(hex) ? hex : '#888888')
   const b = rgb(ground)
@@ -41,7 +42,7 @@ export const SECTIONS: { id: string; title: string }[] = [
   { id: 'tasks', title: 'Background' },
 ]
 
-export const defaultPrefs = (): Prefs => ({ colors: { ...DEFAULT_COLORS }, sound: true, backdrop: true, folded: [], order: SECTIONS.map(s => s.id), band: true })
+export const defaultPrefs = (): Prefs => ({ colors: { ...DEFAULT_COLORS }, sound: true, backdrop: true, folded: [], order: SECTIONS.map(s => s.id), band: true, oled: false })
 
 /** A stored order with any section it lacks added at the end, and any it no longer knows dropped. */
 export const orderOf = (stored: unknown): string[] => {
@@ -82,24 +83,33 @@ export const hsl = (h: number, s: number, l: number): string => {
 }
 
 /** The calm dark base, its grays tinted toward the environment's hue. */
-export const colorsFor = (accent: string) => {
+export const colorsFor = (accent: string, oled = false) => {
   const h = hueOf(accent)
+  const grays = oled
+    ? {
+        'surface-0': '#000000',
+        'surface-1': hsl(h, 10, 4),
+        'surface-2': hsl(h, 10, 6),
+        'surface-3': hsl(h, 10, 8),
+        'text-primary': hsl(h, 10, 92),
+        'text-secondary': hsl(h, 8, 78),
+        'text-muted': hsl(h, 7, 64),
+      }
+    : {
+        'surface-0': hsl(h, 16, 8),
+        'surface-1': hsl(h, 14, 10.5),
+        'surface-2': hsl(h, 13, 13),
+        'surface-3': hsl(h, 12, 15),
+        'text-primary': hsl(h, 12, 92),
+        'text-secondary': hsl(h, 9, 78),
+        'text-muted': hsl(h, 8, 64),
+      }
   return makeColors({
     label: 'cavalier0',
     only: 'dark',
     roles: { accent, danger: '#d9707a', success: '#7dbb86', warning: '#d6a457', pro: '#a48fdc' },
     dark: {
-      gray: {
-        anchors: {
-          'surface-0': hsl(h, 16, 8),
-          'surface-1': hsl(h, 14, 10.5),
-          'surface-2': hsl(h, 13, 13),
-          'surface-3': hsl(h, 12, 15),
-          'text-primary': hsl(h, 12, 92),
-          'text-secondary': hsl(h, 9, 78),
-          'text-muted': hsl(h, 8, 64),
-        },
-      },
+      gray: { anchors: grays },
     },
   })
 }
@@ -116,11 +126,13 @@ export const SCENE = 'drift'
 
 export const lookFor = (kind: EnvKind, prefs: Prefs, withSound: boolean): { args: ThemeSetArgs; problems: string[] } => {
   const accent = prefs.colors[kind] ?? DEFAULT_COLORS[kind]
-  const { theme, problems } = colorsFor(accent)
+  const { theme, problems } = colorsFor(accent, prefs.oled)
   const h = hueOf(accent)
+  ground0 = prefs.oled ? '#000000' : '#141414'
   const args = {
     colors: theme,
-    ...(prefs.backdrop ? { backdrop: { scene: SCENE, glass: { blur: 24, tint: hsl(h, 16, 8), opacity: 0.82 } } } : {}),
+    // OLED: no scene and no glass veil, so the ground stays true black.
+    ...(prefs.backdrop && !prefs.oled ? { backdrop: { scene: SCENE, glass: { blur: 24, tint: hsl(h, 16, 8), opacity: 0.82 } } } : {}),
     ...(prefs.sound && withSound ? { sound: SOUND } : {}),
   } as ThemeSetArgs
   return { args, problems }

@@ -43,6 +43,7 @@ export const normalPrefs = (stored: Partial<Prefs> | undefined): Prefs => {
     folded: Array.isArray(stored?.folded) ? stored.folded : [],
     order: orderOf(stored?.order),
     band: stored?.band ?? d.band,
+    oled: stored?.oled ?? d.oled,
   }
 }
 

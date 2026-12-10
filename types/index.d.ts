@@ -39,6 +39,8 @@ export type Prefs = {
   order: string[]
   /** The one-line band above the prompt. */
   band: boolean
+  /** True black grounds, no backdrop: OLED pixels stay off. */
+  oled: boolean
 }
 
 export type Window = {

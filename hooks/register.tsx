@@ -19,7 +19,7 @@ const STEP_BRIEF =
   `\n\n(Progress: as you work, call ${STEP_TOOL} with done/total steps and a short note so the person can follow along. Optional and silent.)`
 
 const envA = atom({ plugin: 'cavalier0-theme', key: 'env' } as const, null, { shape: 'env-1' })
-const prefsA = atom({ plugin: 'cavalier0-theme', key: 'prefs' } as const, null, { shape: 'prefs-3' })
+const prefsA = atom({ plugin: 'cavalier0-theme', key: 'prefs' } as const, null, { shape: 'prefs-4' })
 const usageA = atom({ plugin: 'cavalier0-theme', key: 'usage' } as const, null, { shape: 'usage-1' })
 const tasksA = atom({ plugin: 'cavalier0-theme', key: 'tasks' } as const, [], { shape: 'tasks-1' })
 const agentsA = atom({ plugin: 'cavalier0-theme', key: 'agents' } as const, [], { shape: 'agents-1' })
@@ -831,6 +831,16 @@ export const register: Register = on => {
               onPress={() =>
                 void (async () => {
                   await savePrefs($, p => ({ ...p, backdrop: !p.backdrop }))
+                  await applyLook($)
+                })()
+              }
+            />
+            <Button
+              key="oled"
+              label={`OLED black: ${prefs.oled ? 'on' : 'off'}`}
+              onPress={() =>
+                void (async () => {
+                  await savePrefs($, p => ({ ...p, oled: !p.oled }))
                   await applyLook($)
                 })()
               }
