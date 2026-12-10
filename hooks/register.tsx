@@ -669,7 +669,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'Backdrop' }, async ($, e, next) => {
     if ((e.surface !== 'desktop' && e.surface !== 'mobile') || e.props.scene !== SCENE) return next(e)
     const { Svg } = $.ui.resolve(e)
-    return <Svg source={sceneSvg(await accentOf($))} alt="Slow drifting light, tinted by environment" />
+    return <Svg source={sceneSvg(await accentOf($), (await read($, prefsA))?.oled === true)} alt="Slow drifting light, tinted by environment" />
   })
 
   // ---- the cockpit

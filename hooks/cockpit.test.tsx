@@ -447,11 +447,11 @@ test('context is measured against the compaction window when a session sets a sm
   await dock.unmount()
 })
 
-test('OLED black sets a true black ground and draws no backdrop', async ($, on) => {
+test('OLED black sets a true black ground and keeps the backdrop on its own switch', async ($, on) => {
   const { themes, logs } = engine(on, { files: { [`${ROOT}/prefs.json`]: JSON.stringify({ oled: true }) } })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   const last = themes[themes.length - 1] as { backdrop?: unknown; colors: unknown }
-  expect(last.backdrop).toBeUndefined()
+  expect(last.backdrop).toBeDefined()
   expect(logs.join(' ')).not.toContain("won't paint")
   expect(JSON.stringify(last.colors).toLowerCase()).toContain('#000000')
 })

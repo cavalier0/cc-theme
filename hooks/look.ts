@@ -131,17 +131,16 @@ export const lookFor = (kind: EnvKind, prefs: Prefs, withSound: boolean): { args
   ground0 = prefs.oled ? '#000000' : '#141414'
   const args = {
     colors: theme,
-    // OLED: no scene and no glass veil, so the ground stays true black.
-    ...(prefs.backdrop && !prefs.oled ? { backdrop: { scene: SCENE, glass: { blur: 24, tint: hsl(h, 16, 8), opacity: 0.82 } } } : {}),
+    ...(prefs.backdrop ? { backdrop: { scene: SCENE, glass: { blur: 24, tint: prefs.oled ? '#000000' : hsl(h, 16, 8), opacity: prefs.oled ? 0.7 : 0.82 } } } : {}),
     ...(prefs.sound && withSound ? { sound: SOUND } : {}),
   } as ThemeSetArgs
   return { args, problems }
 }
 
 /** A slow field of blurred light in the corners, tinted by the environment. */
-export const sceneSvg = (accent: string): string => {
+export const sceneSvg = (accent: string, oled = false): string => {
   const h = hueOf(accent)
-  const base = hsl(h, 16, 7)
+  const base = oled ? '#000000' : hsl(h, 16, 7)
   const a = hsl(h, 55, 42)
   const b = hsl((h + 40) % 360, 45, 36)
   const c = hsl((h + 330) % 360, 40, 30)
