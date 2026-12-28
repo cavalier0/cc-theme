@@ -211,7 +211,7 @@ test('sections can be reordered in settings, and old sections drop out', async (
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'settings' })
   await ui.press({ key: 'down-usage' })
-  expect(JSON.parse(files.get(`${ROOT}/prefs.json`) ?? '{}').order).toEqual(['agents', 'usage', 'tasks'])
+  expect(JSON.parse(files.get(`${ROOT}/prefs.json`) ?? '{}').order).toEqual(['agents', 'usage', 'tasks', 'queue'])
   await ui.unmount()
 })
 
@@ -454,4 +454,119 @@ test('OLED black sets a true black ground and keeps the backdrop on its own swit
   expect(last.backdrop).toBeDefined()
   expect(logs.join(' ')).not.toContain("won't paint")
   expect(JSON.stringify(last.colors).toLowerCase()).toContain('#000000')
+})
+
+// ---- the build queue, from the overview pages' local server
+const ago = (min: number) => new Date(NOW - min * 60_000).toISOString()
+const QUEUE = {
+  queue: { running: true, stopping: false, started: ago(75), ended: null, end_reason: null, paused_until: null },
+  trees: [
+    { name: 'Build', branch: 't-0534-x', task: 'T-0534', info: { title: 'Correct the bullet' }, lead: { task: 'T-0534', kind: 'reply-merge', since: ago(4) }, suite: null },
+    {
+      name: 'Build-2', branch: 't-0557-x', task: 'T-0557', info: { title: 'Hide the row' }, lead: { task: 'T-0557', kind: 'run', since: ago(32) },
+      suite: { started: ago(5), step: 'GUT tests', step_started: ago(3), beat: ago(0), count: { done: 40, total: 60, failed: 2 }, stuck: false },
+    },
+    { name: 'Build-3', branch: 't-0001-x', task: 'T-0001', lead: null, suite: null },
+  ],
+  finished: [{}, {}],
+  cards: {
+    act: [
+      { task: 'T-0600', kind: 'device', written: ago(5000) },
+      { task: 'T-0505', kind: 'plan', written: ago(220) },
+      { task: 'T-0487', kind: 'merge', written: ago(6) },
+      { task: 'T-0499', kind: 'merge', written: ago(4) },
+    ],
+    review: [],
+  },
+}
+const INDEX = '<title>Overviews</title><p><a href="/aethon/">A</a></p><p><a href="/harness/">H</a></p>'
+const NO_CARDS = { ...QUEUE, queue: { running: false }, trees: [], cards: { act: [{ task: 'T-1', kind: 'merge', written: ago(1) }] } }
+/** The local server: a page by path; no pages means nothing is listening. */
+const server = (on: On, pages: Record<string, string> | null) => {
+  const asked: string[] = []
+  on('http.fetch', (_, e) => {
+    const path = e.url.replace('http://127.0.0.1:8790', '')
+    asked.push(path)
+    if (!pages) throw new Error('ECONNREFUSED')
+    const text = pages[path]
+    return { value: { status: text === undefined ? 404 : 200, ok: text !== undefined, headers: {}, text: text ?? '' } }
+  })
+  return asked
+}
+const PAGES = { '/': INDEX, '/harness/queue.json': JSON.stringify(QUEUE), '/aethon/queue.json': JSON.stringify(NO_CARDS) }
+const BAND = { plugin: 'cavalier0-theme', surface: 'desktop', component: 'AbovePrompt', props: { hasSurvey: false } as never } as const
+const pipelineRepo = (files: Record<string, string> = {}) => ({
+  realClock: true,
+  files: { 'C:/code/app/.pipeline/config.yml': 'prefix: harness', ...files },
+  run: (argv: string[]) => (argv.includes('--git-common-dir') ? GIT_COMMON : argv.includes('--show-toplevel') ? 'C:/code/app' : undefined),
+})
+
+test("a pipeline repo shows its queue: cards first, then each tree at work", async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  server(on, PAGES)
+  engine(on, pipelineRepo())
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(5000)
+  const dock = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  for (const text of ['4 cards waiting on you', 'T-0499 merge', 'T-0505 plan', '+1 more: 1 device · /cards', 'T-0534 Correct the bullet', 'Build · merging · 4m', 'GUT tests · 40/60, 2 failed · 3m', 'Holding a branch: T-0001', '2 finished this run'])
+    expect(await dock.find({ type: 'Text', text })).toBeDefined()
+  expect(await dock.find({ type: 'Text', text: /2 of 3 trees · 1h15/ })).toBeDefined()
+  await dock.unmount()
+  const widget = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, placement: 'widget' } })
+  expect(await widget.find({ type: 'Text', text: '● Queue 2/3' })).toBeDefined()
+  await widget.unmount()
+  const band = await $.ui.mount(BAND)
+  expect(await band.find({ type: 'Text', text: '2/3' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: '5 cards' })).toBeDefined() // this repo's and the other's
+  await band.unmount()
+})
+
+test('any other repo gets the cards pill only', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  server(on, PAGES)
+  engine(on, { realClock: true })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(5000)
+  const dock = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await dock.find({ type: 'Text', text: /Queue/ })).toBeUndefined()
+  await dock.unmount()
+  const band = await $.ui.mount(BAND)
+  expect(await band.find({ type: 'Text', text: '5 cards' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: 'queue' })).toBeUndefined()
+  await band.unmount()
+})
+
+test('with the server off, a pipeline repo says so and the band stays quiet', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  server(on, null)
+  engine(on, pipelineRepo())
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(5000)
+  const dock = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await dock.find({ type: 'Text', text: /server off/ })).toBeDefined()
+  await dock.unmount()
+  const band = await $.ui.mount(BAND)
+  expect(await band.find({ type: 'Text', text: /cards?$/ })).toBeUndefined()
+  await band.unmount()
+})
+
+test('a cloud session never asks the local server', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const asked = server(on, PAGES)
+  engine(on, { ...pipelineRepo(), remote: true })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(10_000)
+  expect(asked).toEqual([])
+})
+
+test("a fresh reading from another session is used instead of asking again", async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const asked = server(on, PAGES)
+  const snap = { running: true, stopping: false, trees: [], cards: [], finished: 7 }
+  engine(on, pipelineRepo({ [`${ROOT}/queue-harness.json`]: JSON.stringify({ at: NOW - 2000, snap }) }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(1000)
+  expect(asked).not.toContain('/harness/queue.json')
+  await clock.advance(15_000)
+  expect(asked).toContain('/harness/queue.json')
 })

@@ -81,6 +81,50 @@ export type AgentRun = {
   stepNote?: string
 }
 
+/** One build tree of the queue's pool. */
+export type QueueTree = {
+  name: string
+  task?: string
+  title?: string
+  /** What is happening there: building, planning, merging, hand run, holding, idle… */
+  stage: string
+  since?: number
+  /** The test step running now, with its counts when it reports them. */
+  step?: string
+  stepSince?: number
+  done?: number
+  total?: number
+  failed?: number
+  /** The last sign of life of a test run that has gone quiet. */
+  stuckSince?: number
+  /** Whether the queue put a lead there, rather than a person's own run. */
+  byQueue: boolean
+}
+
+/** A question the harness has written for the owner, not yet answered. */
+export type QueueCard = { task: string; kind: string; written?: number }
+
+export type QueueSnap = {
+  running: boolean
+  stopping: boolean
+  started?: number
+  ended?: number
+  endReason?: string
+  pausedUntil?: number
+  trees: QueueTree[]
+  cards: QueueCard[]
+  /** Launches that finished in the latest run. */
+  finished: number
+}
+
+export type QueueInfo = {
+  /** `off`: this repo has a pipeline but the local server is not answering. `none`: no queue to show here. */
+  state: 'on' | 'off' | 'none'
+  /** Cards waiting on the owner, across every repo the server covers. */
+  waiting: number
+  snap?: QueueSnap
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'cavalier0-theme': {
@@ -89,6 +133,7 @@ declare module 'claude-code' {
       usage: Shaped<UsageSnap | null>
       agents: Shaped<AgentRun[]>
       tasks: Shaped<BgTask[]>
+      queue: Shaped<QueueInfo | null>
       view: 'main' | 'settings'
       now: number
       /** A shell call's command, by tool_use_id. */

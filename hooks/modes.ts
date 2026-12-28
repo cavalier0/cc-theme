@@ -44,6 +44,11 @@ async function whereOf($: $, now: number): Promise<Where> {
   return value
 }
 
+/** The `prefix:` of this clone's pipeline config; undefined outside a repo that has one. */
+export async function pipelinePrefix($: $, now: number): Promise<string | undefined> {
+  return (await whereOf($, now))?.prefix
+}
+
 /** Whether a mode file's content means the mode is on at `now`. */
 export function isOn(text: string, now: number): boolean {
   let data: unknown

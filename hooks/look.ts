@@ -40,6 +40,7 @@ export const SECTIONS: { id: string; title: string }[] = [
   { id: 'usage', title: 'Usage' },
   { id: 'agents', title: 'Agents' },
   { id: 'tasks', title: 'Background' },
+  { id: 'queue', title: 'Queue' },
 ]
 
 export const defaultPrefs = (): Prefs => ({ colors: { ...DEFAULT_COLORS }, sound: true, backdrop: true, folded: [], order: SECTIONS.map(s => s.id), band: true, oled: false })

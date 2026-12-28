@@ -1,10 +1,11 @@
 import { atom, memberOf, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderChildren } from 'claude-code'
 
-import type { AgentRun, BgTask, EnvInfo, EnvKind, Prefs, UsageSnap } from '../types'
+import type { AgentRun, BgTask, EnvInfo, EnvKind, Prefs, QueueTree, UsageSnap } from '../types'
 import { DEFAULT_COLORS, ENV_LABEL, PRESETS, SCENE, SECTIONS, defaultPrefs, isHex, lookFor, sceneSvg, tint } from './look'
 import { SHELLS, replyWithTables, segmentsOf, shellCard, shellOutOf } from './cards'
 import { repoModes } from './modes'
+import { readQueue } from './queue'
 import { prefsStamp, readPrefs, readSamples, writePrefs, writeSamples } from './shared'
 import { addSample, dur, gbp, tokens, windowsOf } from './usage'
 
@@ -23,6 +24,7 @@ const prefsA = atom({ plugin: 'cavalier0-theme', key: 'prefs' } as const, null, 
 const usageA = atom({ plugin: 'cavalier0-theme', key: 'usage' } as const, null, { shape: 'usage-1' })
 const tasksA = atom({ plugin: 'cavalier0-theme', key: 'tasks' } as const, [], { shape: 'tasks-1' })
 const agentsA = atom({ plugin: 'cavalier0-theme', key: 'agents' } as const, [], { shape: 'agents-1' })
+const queueA = atom({ plugin: 'cavalier0-theme', key: 'queue' } as const, null, { shape: 'queue-1' })
 const viewA = atom({ plugin: 'cavalier0-theme', key: 'view' } as const, 'main')
 const nowA = atom({ plugin: 'cavalier0-theme', key: 'now' } as const, 0)
 const commandA = atom({ plugin: 'cavalier0-theme', key: 'command' } as const, '')
@@ -142,6 +144,19 @@ const refreshUsage = async ($: $, given?: Awaited<ReturnType<$['session']['usage
 async function refreshModes($: $) {
   const modes = await repoModes($, await $.clock.now())
   await update($, envA, en => (!en || JSON.stringify(en.modes ?? []) === JSON.stringify(modes) ? en : { ...en, modes }))
+}
+
+let queueBusy = false
+/** Re-reads the build queue; a cloud session cannot reach this machine's server, so it never asks. */
+async function refreshQueue($: $) {
+  if (queueBusy || (await read($, envA))?.kind === 'cloud') return
+  queueBusy = true
+  try {
+    const next = await readQueue($, await $.clock.now())
+    await update($, queueA, had => (JSON.stringify(had) === JSON.stringify(next) ? had : next))
+  } finally {
+    queueBusy = false
+  }
 }
 
 /** A mode's colour: AFK in amber, NUMEN in magenta, anything else amber. */
@@ -379,6 +394,8 @@ const syncAgents = async ($: $) => {
   )
 }
 
+const cardsText = (n: number) => `${n} card${n === 1 ? '' : 's'}`
+
 /** Opens the cockpit full size, or closes it when it is up. */
 async function toggleCockpit($: $) {
   const isUp = (await $.ui.panes()).some(p => p.id === PANE)
@@ -432,6 +449,8 @@ export const register: Register = on => {
     await refreshUsage($).catch(() => undefined)
     void $.ui.open({ id: PANE, title: TITLE, placement: 'widget' })
 
+    void refreshQueue($).catch(() => undefined)
+
     // A light heartbeat: clocks for running agents every second, usage every minute.
     let ticks = 0
     $.clock.every(1000, () => {
@@ -452,6 +471,7 @@ export const register: Register = on => {
         if (ticks % 2 === 0) await tailTasks($).catch(() => undefined)
         if (ticks % 5 === 0) {
           await followPrefs($).catch(() => undefined)
+          void refreshQueue($).catch(() => undefined)
           await update($, nowA, () => t)
         }
       })()
@@ -630,6 +650,8 @@ export const register: Register = on => {
     const live = tasks.filter(t => t.status === 'running')
     const oldest = live.reduce((m, t) => Math.min(m, t.startedAt), Infinity)
     const modes = (await read($, envA))?.modes ?? []
+    const queue = await read($, queueA)
+    const qs = queue?.snap
     return (
       <Box flexDirection="row" gap={1} alignItems="center">
         <Box flexDirection="row" gap={1} flexGrow={1} flexShrink={1} alignItems="center" flexWrap="wrap">
@@ -646,6 +668,12 @@ export const register: Register = on => {
             <Box key="bg" flexDirection="row" gap={1} paddingX={1} backgroundColor={tint(accent, 0.3)}>
               <Text color={accent}>●</Text>
               <Text>{`${live.length} bg · ${dur((now - oldest) / 60_000)}`}</Text>
+            </Box>
+          ) : null}
+          {qs?.running ? pill('queue', 'queue', qs.pausedUntil ? 'paused' : `${qs.trees.filter(t => t.byQueue).length}/${qs.trees.length}`) : null}
+          {queue?.waiting ? (
+            <Box key="cards" flexDirection="row" paddingX={1} backgroundColor={tint('#d9a04a', 0.22)}>
+              <Text color="warning" bold>{cardsText(queue.waiting)}</Text>
             </Box>
           ) : null}
         </Box>
@@ -747,6 +775,9 @@ export const register: Register = on => {
     )
 
     const running = agents.filter(a => a.status === 'running')
+    const queue = await read($, queueA)
+    const qs = queue?.snap
+    const working = qs?.trees.filter(t => t.byQueue).length ?? 0
 
     if (isWidget && view !== 'settings') {
       return (
@@ -758,6 +789,14 @@ export const register: Register = on => {
           {running.length > 0 && (
             <Box key="w-agents" {...tileProps(accent)}>
               <Text color={accent}>{`● ${running.length} agent${running.length > 1 ? 's' : ''} working`}</Text>
+            </Box>
+          )}
+          {qs && (qs.running || qs.cards.length > 0) && (
+            <Box key="w-queue" {...tileProps(qs.trees.some(t => t.stuckSince) ? 'error' : qs.running ? accent : 'warning')}>
+              <Box flexDirection="row" justifyContent="space-between" gap={1}>
+                <Text color={qs.running ? accent : undefined}>{qs.running ? `● Queue ${working}/${qs.trees.length}` : 'Queue not running'}</Text>
+                {qs.cards.length > 0 ? <Text color="warning">{cardsText(qs.cards.length)}</Text> : null}
+              </Box>
             </Box>
           )}
         </Box>
@@ -951,6 +990,61 @@ export const register: Register = on => {
         </Box>
       )
     }
+    // ---- the build queue: what waits on you, then each tree at work
+    const since = (at: number | undefined) => (at === undefined ? '' : ` · ${dur(Math.max(0, now - at) / 60_000)}`)
+    const clockOf = (at: number) => new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+    const queueState = !qs
+      ? 'server off'
+      : qs.running
+        ? qs.stopping
+          ? `stopping · ${working} still working`
+          : qs.pausedUntil
+            ? `paused for usage until ${clockOf(qs.pausedUntil)}`
+            : `${working} of ${qs.trees.length} trees${since(qs.started)}`
+        : 'not running'
+    const cardsTile = () => {
+      if (!qs?.cards.length) return null
+      const top = qs.cards.slice(0, 3)
+      const kinds = new Map<string, number>()
+      for (const c of qs.cards.slice(3)) kinds.set(c.kind, (kinds.get(c.kind) ?? 0) + 1)
+      const rest = [...kinds].map(([k, n]) => `${n} ${k}`).join(', ')
+      return (
+        <Box key="q-cards" {...tileProps('warning')}>
+          <Text color="warning" bold>{`${cardsText(qs.cards.length)} waiting on you`}</Text>
+          {top.map(c => (
+            <Box key={`q-${c.task}-${c.kind}`} flexDirection="row" justifyContent="space-between" gap={1}>
+              <Text>{`${c.task} ${c.kind}`}</Text>
+              {c.written !== undefined ? <Text dimColor size="footnote">{dur(Math.max(0, now - c.written) / 60_000)}</Text> : null}
+            </Box>
+          ))}
+          <Text dimColor size="footnote">{rest ? `+${qs.cards.length - 3} more: ${rest} · /cards` : 'Answer with /cards'}</Text>
+        </Box>
+      )
+    }
+    const treeTile = (t: QueueTree) => {
+      const color = t.stuckSince !== undefined ? 'error' : accent
+      const count = t.total ? ` · ${t.done ?? 0}/${t.total}${t.failed ? `, ${t.failed} failed` : ''}` : ''
+      return (
+        <Box key={`q-${t.name}`} {...tileProps(color)}>
+          <Box flexDirection="row" gap={1}>
+            <Text color={color}>●</Text>
+            <Text bold wrap="truncate-end">{[t.task, t.title].filter(Boolean).join(' ') || t.name}</Text>
+          </Box>
+          <Text color={color} wrap="truncate-end">
+            {t.stuckSince !== undefined ? `Stuck: no sign of life${since(t.stuckSince)}` : t.step ? `${t.step}${count}${since(t.stepSince)}` : 'No tests running'}
+          </Text>
+          <Text dimColor size="footnote" wrap="truncate-end">{`${t.name} · ${t.stage}${since(t.since)}`}</Text>
+        </Box>
+      )
+    }
+    const holding = qs?.trees.filter(t => t.stage === 'holding') ?? []
+    const queueFoot = qs
+      ? [
+          !qs.running && qs.endReason ? `Last run ended: ${qs.endReason}${qs.ended !== undefined ? `, ${dur(Math.max(0, now - qs.ended) / 60_000)} ago` : ''}` : '',
+          holding.length ? `Holding a branch: ${holding.map(t => t.task ?? t.name).join(', ')}` : '',
+          qs.finished ? `${qs.finished} finished ${qs.running ? 'this' : 'last'} run` : '',
+        ].filter(Boolean)
+      : ['Open the overview page to start its local server.']
     const finished = agents.filter(a => a.status !== 'running').slice(-5).reverse()
     const agentsCost = agents.reduce((sum, a) => sum + (a.costUsd ?? 0), 0)
     const agentsSummary = agents.length
@@ -999,6 +1093,19 @@ export const register: Register = on => {
           )}
         </Box>
       ),
+      queue:
+        queue && queue.state !== 'none' ? (
+          <Box key="b-queue" flexDirection="column" gap={1}>
+            {header('queue', 'Queue', queueState)}
+            {!isFolded('queue') && (
+              <Box flexDirection="column" gap={1} paddingLeft={INDENT}>
+                {cardsTile()}
+                {qs?.trees.filter(t => t.stage !== 'idle' && t.stage !== 'holding').map(treeTile)}
+                {queueFoot.map((line, i) => <Text key={`q-foot-${i}`} dimColor size="footnote">{line}</Text>)}
+              </Box>
+            )}
+          </Box>
+        ) : null,
     }
 
     return (
